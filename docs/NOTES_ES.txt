@@ -1,0 +1,187 @@
+SYNCUTOR SY-16 - primera version grafica
+=========================================
+Copia el contenido de esta carpeta dentro de  mpc-plugin-builder-sdk\plugins\SyncutorSY-16\ :
+
+  src\Syncutor.cpp   -> sustituye al anterior (motor: sin Trig, Decay 6 ms-2,5 s, LFO 0,4-50 Hz, S&H continuo)
+  plugin.json        -> sustituye al anterior (solo cambia la descripcion)
+  skins\             -> carpeta NUEVA con TUI.json, Q-Links.json y todas las imagenes
+  ui.json            -> BORRALO si existe (con la carpeta skins\ el generador automatico no se usa)
+
+Compilar:  python tools/build.py plugins/SyncutorSY-16
+
+Paginas (teclas de funcion): V1...V16 (una por voz), MIX (16 canales) y ECHO.
+
+Si los deslizadores o knobs se ven mal (tira de imagenes cortada o fotogramas mezclados):
+  copia los PNG de alt_horizontal\ sobre los de skins\ y vuelve a compilar.
+  (Las tiras estan hechas con los fotogramas apilados en vertical; la alternativa los pone en horizontal.)
+
+IMPORTANTE: el orden de los parametros ha cambiado (ya no hay Trig). Si tenias un proyecto guardado con
+la version anterior, los valores se cargaran desplazados.
+
+
+==== CAMBIOS v2 ====
+- 321 parametros (nuevo orden): proyectos guardados con v1 no son validos. Borra el ui.json antiguo.
+- Voces: Sens bajo OUTPUT; sin pan/mute/solo (estan en MIX); logo Ducktilar; unidades (Hz, ms, %, ct) en los valores.
+- RANDOM: se enciende ~150 ms al pulsar y los controles muestran los valores aleatorios.
+- OSC MODE ahora F..A (Q-Link horario = aguja horaria); SWEEP Up/Off/Down y LFO Square/Off/Tri de izquierda a derecha.
+- MIX: delay send y pan encima del fader; solo/mute debajo.
+- Pestana MASTER: Delay | Filtro (CUTOFF, RES, SAT, TYPE) | Reverb (TIME, SIZE, DAMP bipolar, MIX).
+  Limitador fijo +3 dB, techo -0.2 dBFS (~1.5 ms de latencia). BaseNote sigue existiendo (36) sin knob.
+- Sin verificar en dispositivo: orden de frames del film-strip (alternativa en alt_horizontal), relleno del fondo, notificacion de Random desde el hilo de audio.
+- El sonido aun no esta afinado.
+
+
+==== CAMBIOS v3 (solo grafico; el codigo del plugin no cambia) ====
+- Todo el contenido cabe ahora por encima de y=610 px (la barra de pestanas inferior ya no tapa nada).
+  Si aun tapa algo, dime la altura libre real. Se ajusta con SC/USABLE_H en gfx.py.
+- Fuente normal (antes negrita) en etiquetas, valores y botones. El titulo SYNCUTOR SY-16 sigue en negrita (logotipo).
+- Logo Ducktilar sin placa blanca: transparencia original y gamma 0.45 (gris visible, amarillo intacto).
+- alt_subtabs/: TUI.json + Q-Links.json alternativos con 9 teclas de funcion x 2 subpaginas:
+  subpagina 1 = V1..V9, subpagina 2 = V10..V16, MIX, MASTER. Copialos sobre los de skins/ para probarlo.
+  (No verificado como la MPC cambia de subpagina; si falla, vuelve a los de skins/.)
+
+
+==== CAMBIOS v4 (motor + skin; NO incluye plugin.json: conserva el tuyo) ====
+- Tune 30 Hz-2,8 kHz | Decay 100 ms-2,8 s | LFO Speed 0,4-65 Hz. Width y Sweep sin tocar.
+- LFO WAVE ahora es un knob de 6 posiciones: Off, Tri, Square, Sine, SawUp, SawDn (horario).
+  Cambia el orden de valores de LfoShp: los proyectos guardados con la v3 pueden cargar otra forma.
+- Los presets con Decay < 100 ms o Tune < 30 Hz se ajustan al nuevo minimo (hats/ticks suenan algo mas largos).
+- Corregido: el S/H de los presets de kit no se aplicaba (un comentario se tragaba la linea).
+- Random ahora puede elegir tambien Sine/Saw (40 % de las veces con LFO activo).
+- vendor "DUCKTILAR" en el codigo (coincide con tu plugin.json).
+
+
+==== CAMBIOS v5 (motor + skin; sin plugin.json) ====
+- 305 parametros (nuevo orden, 18 por voz): los proyectos guardados con v4 no valen. Borra la carpeta antigua del plugin.
+- SWEEP SPEED 70-2400 ms. SWEEP RANGE bipolar (-100..+100): arriba = Up, centro = Off, abajo = Down. Se elimina SwpDir.
+- SENSE eliminado (sensibilidad a velocity siempre maxima). El knob bajo OUTPUT es ahora DELAY (envio); el slider DELAY desaparece.
+  En todas las paginas se llama DELAY (parametro "Vn Delay").
+- LFO WAVE: knob de 7 posiciones (Off, Tri, Square, Sine, SawUp, SawDn, Noise) con Q-Link propio (columna 3, fila 2).
+  Noise = valor aleatorio nuevo en cada ciclo del LFO (a la velocidad del LFO, escalado por DEPTH).
+- Sin clicks al redisparar: cada voz arranca en fase 0 y el valor de salida anterior se desvanece en ~2 ms.
+- MIX: vumetro de 12 segmentos bajo cada fader (parametros "Vn Meter", solo lectura).
+- MASTER: saturacion del filtro mas fuerte (hasta ~28 dB de drive); limitador final +5 dB, techo -0,2 dBFS.
+- Sin verificar en dispositivo: refresco de los vumetros (se notifican al host desde el hilo de audio) y
+  el valor mostrado al tocar el knob de forma de LFO.
+
+
+==== CAMBIOS v6 (sin plugin.json) ====
+- Q-Links corregidos. Causa: algunos controles (etiquetas de valor) cruzaban el borde de los rectangulos de grupo
+  y la MPC los descartaba, desplazando el resto. Ahora ningun control cruza un rectangulo (comprobado en las 18 pestanas).
+  Voz: banco A = Mode, Tune, Fine, Decay | banco B = Width, Sweep Speed, Sweep Range, LFO Speed |
+       banco C = LFO Depth, LFO Wave, Output, Delay.
+  MIX: banco A = faders 1-4, B = 5-8, C = 9-12, D = 13-16 (rectangulo = las 4 tiras, sin cortar ninguna).
+- SWEEP RANGE invertido: slider arriba (UP) = el tono arranca agudo y baja; abajo (DN) = arranca grave y sube. Presets ajustados para sonar igual.
+- S/H: conmutador vertical bajo LFO WAVE (ON arriba, OFF abajo), imagen opaca para que toda la zona sea tactil.
+- Etiquetas de valor mas estrechas (70 px) para no solaparse.
+
+
+==== CAMBIOS v7 (sin plugin.json) ====
+- Diseno: columna izquierda con "- CH n -", logo Ducktilar y "SYNCUTOR SY-16" girado 90 grados en naranja.
+  Todo el grafico escalado (x1.22). FINE sobre el fader TUNE y DELAY sobre el fader OUTPUT; ninguna etiqueta bajo un knob.
+  OSC MODE y LFO WAVE/S-H subidos; RANDOM con mas aire. Nombres "CH n" en pestanas y parametros.
+- Q-Links: sin controles cortados (comprobado). Si en la MPC siguen mal, es un Q-Links.json antiguo:
+  borra la carpeta antigua del plugin en la MPC, copia skins completa y ejecuta
+  python check_qlinks.py ...\skins\Q-Links.json  (debe decir OK).
+
+
+==== CAMBIOS v8 (sin plugin.json) ====
+- Faders estirados a todo el alto (de la fila de cabecera al borde inferior); marco y columna de marca alargados.
+- FINE debajo de OSC MODE y encima de RANDOM. DELAY bajo el conmutador S/H. LFO WAVE y S/H subidos.
+- Q-Links regenerados desde cero; Q-Links_mapa.txt lista que control va en cada Q-Link de cada pestana.
+- SI LOS Q-LINKS SIGUEN COMO LA V4: (1) en plugin.json sube "version" (p.ej. 1.1.0) y recompila;
+  (2) borra la carpeta antigua del plugin en la MPC antes de copiar; (3) prueba en un PROYECTO NUEVO con el plugin
+  en una pista nueva (un plugin ya cargado en un proyecto puede conservar el mapeo viejo).
+
+
+==== CAMBIOS v9 ====
+- Todo el grafico de voz queda por encima de la barra inferior de pestanas (alto util 610 px). Los Q-Links no cambian.
+
+
+==== CAMBIOS v10 (sin plugin.json) ====
+VOCES: RANDOM mas arriba; Q-Link 2 y 3 del banco A intercambiados (Mode, Fine, Tune, Decay); guion en vez del punto rojo;
+  texto SYNCUTOR SY-16 centrado, borde crema de 2 px; logo mayor.
+MIXER: ganancias (level, pan, delay, mute) suavizadas por muestra (12 ms) -> sin ruido de escalon al mover faders;
+  SOLO arriba y MUTE abajo, anchos como el canal; vumetro vertical junto al fader; numeros de canal abajo; todo por encima de y=610.
+MASTER (NOTA: se ha cambiado el orden de parametros -> proyectos/presets antiguos no son compatibles):
+  Columna DELAY: SYNC, EchoTime (un solo knob: sin sync 8-1600 ms; con sync 1/16, 1/8T, 1/16., 1/8, 1/4T, 1/8., 1/4, 1/2T),
+  EchoFdbk, PingPong.  EchoTone, EchoRet y Master siguen existiendo como parametros (valores por defecto) pero ya no tienen knob en pantalla.
+  Columna FILTER: igual, FiltType anade Comb (filtro de peine: Cutoff = frecuencia, Res = realimentacion).
+  Columna GLITCH: Retrigger (Off,1/4..1/64: repite la ultima porcion), Shuffler (prob. de reproducir una porcion de hace 1-7 semicorcheas),
+  SRReduce (reductor de frecuencia de muestreo 22 kHz..500 Hz), Compressor (un knob: umbral 0..-30 dB, ratio 1..8, makeup automatico).
+  Columna REVERB: sin cambios.
+
+
+==== CAMBIOS v11 (sin plugin.json; cambia el orden de parametros: no cargues proyectos de v10 o anteriores) ====
+VOZ: SweepSpeed 100-2450 ms. LFO DEPTH y LFO SPEED intercambiados. S/H en Q-Link (banco C: LfoSpd, LfoShp, S/H, FadeIn).
+  FADE IN (donde estaba DELAY): la modulacion S/H entra en rampa durante Fade% del tiempo de Decay.
+  Tras el fader OUTPUT: knobs PAN, DELAY, REVERB (la reverb ahora es envio por voz). Banco D: Level, Pan, Delay, Reverb.
+  Titulo SYNCUTOR: fuente Montserrat ExtraBold, borde de 1 px.
+MIXER: sobre SOLO, barras horizontales PAN (blanco), DELAY (naranja), REVERB (azul); se pueden arrastrar en horizontal.
+FX (antes MASTER): columnas DELAY | REVERB | GLITCH | FILTER.
+  Delay sync 1/32..1/1 (16 pasos: regular, tresillo, con puntillo). Reverb solo wet por envio; RevBal: 0 = primeras reflexiones, 100 = cola.
+  Glitch: Retrigger y Shuffler al 60% seco / 40% efecto; SRReduce hasta 300 Hz; Compressor a tope -38 dB, ratio 20, ultimo efecto antes del limitador.
+  Cadena: voces + delay + reverb -> glitch -> filtro -> compresor -> master -> limitador.
+
+
+==== PRESETS (v11, mismo zip) ====
+14 programas: Init, Analog Kit, Electro Kit, 808 Deep, Techno, Percussion Lab, Bass & Drones, FM Metal, Sci-Fi FX,
+Minimal Clicks, Dub Echo, Glitch Kit, Lo-Fi Crush, Comb Metal. 39 sonidos de voz (kicks, snares, hats, toms, congas, cowbell,
+bajos con LFO, drones, FX, bleeps con S/H...). Cada kit incluye sus ajustes de FX (delay, reverb, glitch, filtro, compresor)
+y los envios DELAY/REVERB por voz. Se eligen con el selector de programa de la MPC.
+
+
+==== CAMBIOS v12 (sin plugin.json; el rango de Fade cambia: proyectos antiguos con Fade guardado se reajustan) ====
+- FADE (voz): tiempo absoluto 100..1000 ms; la modulacion S/H del TUNE entra desde 0 hasta su valor en ese tiempo, en cada golpe.
+- FX: orden visual DELAY | REVERB | FILTER | GLITCH. Retornos de delay y reverb a 100% (EchoRet oculto = 100%), sumados al mix, luego FILTER -> GLITCH -> compresor -> master -> limitador.
+- Shuffler: >= 90% reproduce al reves la porcion anterior (reverse); mezcla 55% seco / 45% efecto.
+- Compressor: mas make-up a tope (unos +29 dB sobre material suave).
+- Presets adaptados: retorno de delay al 100% (envios de delay a la mitad para igualar nivel), voces con S/H con Fade 400 ms.
+
+
+==== CAMBIOS v13 = "V2" (sin plugin.json; cambia el orden de parametros: no cargues proyectos de v12 o anteriores) ====
+BORRA la carpeta antigua del plugin en la MPC y prueba en un proyecto nuevo (la MPC conserva los Q-Links viejos en un plugin ya cargado).
+
+OSCILADOR (OSC MODE): ahora 12 modos A..L (la escalera de letras tiene 12 filas; el knob y el Q-Link recorren los 12). A-F sin cambios.
+  G  PM con realimentacion: modulador 1:1 con feedback (estilo DX); indice y feedback siguen a DECAY; la velocidad abre el timbre.
+  H  Ring mod -> AM: ring fuerte al atacar, pasa a AM al decaer; la onda moduladora cambia con la velocidad (seno -> triangulo -> cuadrada).
+  I  Hard sync: maestro senoidal (cuerpo grave) + esclavo en diente de sierra sincronizado; SWEEP solo mueve el esclavo.
+  J  Wavefolder: pliega seno/triangulo; la cantidad de pliegue sigue a DECAY y a la velocidad.
+  K  6-OSC Metal: seis cuadradas en proporciones 808 + ruido, filtradas paso alto (hi-hats, platos). TUNE ~ 210 Hz = sonido 808.
+  L  Karplus-Strong: rafaga de ruido en una linea de retardo; TUNE = nota, DECAY = duracion de la cuerda, WIDTH = brillo de la cuerda.
+  En todos, WIDTH es ademas el filtro paso bajo final; LFO, S/H, FINE y SWEEP funcionan igual.
+LFO SYNC: interruptor SYNC encima del knob de forma de onda (solo tactil, sin Q-Link). Con SYNC el fader LFO SPEED da 25 valores de
+  8/1 a 1/32 (regular, tresillo T y puntillo .) segun el tempo del proyecto; el texto bajo el fader muestra la figura.
+S/H (knob antes FADE IN, sigue con el mismo dibujo): ahora es un RETARDO 0..2000 ms (en v14: 0..1400 ms, la mitad del Decay maximo) antes de que aparezca la modulacion S/H; despues entra
+  con un fade de min(450 ms, 30% del retardo).
+MIXER: las barras PAN / DELAY / REVERB tienen zona tactil mas grande (incluye su texto) para el doble toque y el arrastre.
+FX / DELAY: columna SYNC, TIME, DAMP, FEEDBACK (DAMP y FEEDBACK intercambiados, tambien en Q-Link). DAMP como el de la reverb:
+  negativo = paso bajo (repeticiones mas oscuras), positivo = paso alto; actua en la realimentacion. Ping-pong siempre activo (oculto).
+FX / FILTER: tipos LP24, LP12, Notch, HP12, HP24, Comb (sin band-pass).
+FX / GLITCH: Retrigger con 15 figuras (1/4. ... 1/64T, regular, tresillo y puntillo) + Off.
+  Shuffler: 0-50% mezcla porciones pasadas; desde 51% reproduce al reves, con un buffer que va de 1/4 (51%) a 1/32 (100%) y varia en cada ciclo.
+PRESETS (nueva pestana): 30 kits de fabrica (los 14 de antes + 16 nuevos con los modos G-L: PM Drums, Rubber Toms, Ring Bells, Industrial,
+  Sync Lasers, Fold Kicks, Metal 808, Karplus Lab, Marimba Garden, Cyber Dub, Hard Techno, Acid Fold, Glass Rain, Dirty Club, Alien Perc,
+  Everything) y 16 huecos USER. Toca un kit para cargarlo (el cuadro naranja marca el ultimo cargado).
+  Guardar: pulsa SAVE y luego un hueco USER (el LED rojo indica hueco ocupado). Tocar un hueco ocupado lo carga.
+  Un kit incluye todo salvo MASTER, nota base, MUTE y SOLO. Los huecos USER se guardan dentro del estado del plugin (proyecto / programa de la MPC).
+  Los 30 kits tambien aparecen en el selector de programas de la MPC.
+
+
+==== CAMBIOS v14 = SYNCUTOR SY-16 v2.0.0 (incluye plugin.json actualizado, sin nombres de otras marcas, listo para GitHub / open-mpc) ====
+Mismo orden de parametros que v13 (el parametro de Retrigger pasa a ser TStretch, mismo indice): proyectos de v13 cargan, pero el valor de ese knob cambia de significado.
+SKIN: logo DUCKTILAR con gris mas oscuro; letras OSC MODE A-L mas grandes (filas de 20 px); boton LFO SYNC cuadrado con esquinas redondeadas,
+  con el borde superior sobre la linea maxima (10) de las guias de faders; knob de forma de onda LFO mas abajo y S/H ON/OFF y FADE IN repartidos en el hueco.
+FX / GLITCH:
+  TSTRETCH (antes Retrigger): 0% sin efecto; hasta 100% alarga el sonido sin cambiar el tono (velocidad de lectura 1x -> 0.1x, reiniciando en cada ataque).
+    De 50% a 100% se superpone STUTTER: porciones de 1/4. a 1/64T (regular, tresillo, puntillo) que se refrescan cada pulso.
+  TSTRETCH y SHUFFLER: mezcla 65% seco / 35% efecto en el minimo (justo por encima de 0%) hasta 15% seco / 85% efecto al 100%.
+  SRREDUCE: de 50% a 100% anade un GATE ritmico de 1/8 a 1/32 (1/8, 1/8., 1/8T, 1/16, 1/16., 1/16T, 1/32), sincronizado con la posicion del
+    proyecto cuando esta en reproduccion (libre si esta parado). Ciclo de trabajo 50%.
+PRESETS DE USUARIO EN CARPETA: SAVE + hueco USER ahora escribe tambien el fichero  <carpeta del plugin>/../UserPresets/user_01.syk ... user_16.syk
+  (se puede cambiar con la variable de entorno SYNCUTOR_PRESET_DIR). Al abrir el plugin se leen esos ficheros, asi los kits de usuario
+  son los mismos en todos los proyectos. Si hay fichero, manda sobre la copia guardada en el proyecto.
+  Aviso: si reinstalas el plugin borrando su carpeta, copia antes UserPresets. Si la MPC no deja escribir ahi, los kits siguen guardandose en el proyecto.
+NO PROBADO en la MPC real: audio del TStretch/stutter y gate, escritura de la carpeta UserPresets.
+
+CORRECCION v14: el retardo del S/H (FADE IN) llega ahora hasta 1400 ms (la mitad del DECAY maximo de 2,8 s); antes 2000 ms.

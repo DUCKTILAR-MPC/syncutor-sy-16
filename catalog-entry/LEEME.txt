@@ -1,0 +1,5 @@
+Este fichero NO forma parte del plugin: es la ficha para el catalogo (open-mpc / mpc-vst-plugins).
+Va en el repo del catalogo como  plugins/syncutor-sy-16.json  (Pull Request).
+Antes: cambia TU_USUARIO_GITHUB por tu usuario en "repo" y "screenshot".
+"style" debe estar en catalog/styles.json (instrumento: "Drum machine" existe).
+"tags" son provisionales: deben estar en catalog/tags.json; el chequeo de la PR te dice el mas parecido si alguno no vale.
