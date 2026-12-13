@@ -3,6 +3,7 @@
 A synthetic percussion instrument plugin for the MPC Live (first generation): **16 independent voices, one per pad**, with a skin designed for the touchscreen and the Q-Links.
 
 ![Voice page](docs/1_voice.png)
+![Mixer page](docs/2_mixer.png)
 
 *The images in `docs/screenshots` are renders made from the skin files, not photos of a device.*
 
