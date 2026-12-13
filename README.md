@@ -43,7 +43,7 @@ If the interface shows cut-off image strips, copy the PNG files from `alt_horizo
 
 ## Status
 
-Version 2.0.0. The audio engine was verified with an offline test harness. Testing on a real MPC is in progress: reports are welcome as issues. Known open points: CPU use is about 25% on an MPC Live gen. 1 and has not been optimised; writing to the `UserPresets` folder on the device needs confirmation.
+Version 2.0.0. The audio engine was verified with an offline test harness. Testing on a real MPC is in progress: reports are welcome as issues. Known open points: CPU use is about 40% with full polyphony and 18% idle on an MPC Live gen. 1 (single plugin in the project), and has not been optimised; writing to the `UserPresets` folder on the device needs confirmation.
 
 ## Compatibility note
 
