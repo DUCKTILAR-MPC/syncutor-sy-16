@@ -1,0 +1,15 @@
+{
+  "name": "Syncutor SY-16",
+  "manufacturer": "DUCKTILAR",
+  "version": "2.0.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "DS16",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "category": "Drums",
+  "file32": "VST/syncutor-sy-16-arm32.so",
+  "file64": "VST/syncutor-sy-16-arm64.so",
+  "description": "16 independent percussion voices on pad bank B with 12 oscillator modes (FM, ring/AM, hard sync, wavefolder, metal, string), tempo-synced LFO, 30 factory kits plus user kits shared between projects, per-voice random, mixer with synced echo send and reverb, and filter and glitch (time-stretch, shuffler, bit/rate reducer with gate) on the master.",
+  "license": "MIT"
+}
