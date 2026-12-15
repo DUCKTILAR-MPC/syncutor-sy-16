@@ -178,7 +178,7 @@ FX / GLITCH:
   TSTRETCH y SHUFFLER: mezcla 65% seco / 35% efecto en el minimo (justo por encima de 0%) hasta 15% seco / 85% efecto al 100%.
   SRREDUCE: de 50% a 100% anade un GATE ritmico de 1/8 a 1/32 (1/8, 1/8., 1/8T, 1/16, 1/16., 1/16T, 1/32), sincronizado con la posicion del
     proyecto cuando esta en reproduccion (libre si esta parado). Ciclo de trabajo 50%.
-PRESETS DE USUARIO EN CARPETA: SAVE + hueco USER ahora escribe tambien el fichero  <carpeta del plugin>/../UserPresets/user_01.syk ... user_16.syk
+PRESETS DE USUARIO EN CARPETA: SAVE + hueco USER ahora escribe tambien el fichero  <carpeta del plugin>/UserPresets/ (dentro de la propia carpeta del plugin)  user_01.syk ... user_16.syk
   (se puede cambiar con la variable de entorno SYNCUTOR_PRESET_DIR). Al abrir el plugin se leen esos ficheros, asi los kits de usuario
   son los mismos en todos los proyectos. Si hay fichero, manda sobre la copia guardada en el proyecto.
   Aviso: si reinstalas el plugin borrando su carpeta, copia antes UserPresets. Si la MPC no deja escribir ahi, los kits siguen guardandose en el proyecto.
