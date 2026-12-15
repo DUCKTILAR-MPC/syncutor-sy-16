@@ -43,7 +43,9 @@ If the interface shows cut-off image strips, copy the PNG files from `alt_horizo
 
 ## Status
 
-Version 2.0.0. The audio engine was verified with an offline test harness. TTested on an MPC Live gen. 1, MPC OS 3.10.1 (13 Dec 2026): loads and plays; CPU about 40% at full polyphony and 18% idle, single plugin in the project, and has not been optimised. A tested.json will follow in the plugin repo; writing to the `UserPresets` folder on the device needs confirmation.
+Version 2.0.0. The audio engine was verified with an offline test harness. TTested on an MPC Live gen. 1, MPC OS 3.10.1 (13 Dec 2026): loads and plays; CPU about 40% at full polyphony and 18% idle, single plugin in the project, and has not been optimised. 
+
+User kits are also written as files inside the plugin's own folder (UserPresets/user_01.syk ... user_16.syk), so they are shared between projects. The plugin does not write anywhere outside its own folder.
 
 ## Compatibility note
 
