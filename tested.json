@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "tested": [
+    {
+      "id": "syncutor-sy-16",
+      "version": "2.0.0",
+      "device": "MPC Live (Gen 1)",
+      "firmware": "MPC OS 3.10.1",
+      "date": "2026-12-13",
+      "result": "pass",
+      "notes": "Loads and plays. CPU about 40% at full polyphony and 18% idle (single plugin in the project)."
+    }
+  ]
+}
