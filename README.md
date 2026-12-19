@@ -4,6 +4,11 @@ A synthetic percussion instrument plugin for the MPC Live (first generation): **
 
 ![Voice page](docs/screenshots/1_voice.png)
 ![Selector page](docs/screenshots/6_selector.png)
+![Mixer page](docs/screenshots/2_mixer.png)
+![FX page](docs/screenshots/3_fx.png)
+![Macros page](docs/screenshots/4_5_macros.png)
+![Presets page](docs/screenshots/4_presets.png)
+
 
 *The images in `docs/screenshots` are renders made from the skin files, not photos of a device.*
 
