@@ -24,7 +24,7 @@ A synthetic percussion instrument plugin for the MPC Live (first generation): **
 - **Mixer page** with 16 channels, meters, mute/solo and large touch bars for pan, delay and reverb. The whole mixer and the macros can be MIDI-learned.
 - **Master effects**: ping-pong delay with tempo sync, reverb, a six-type filter (including comb), glitch (**TStretch**, **Shuffler**, **SRReduce**), compressor and limiter.
 - **Presets**: 20 General MIDI factory kits (hip-hop, trip-hop, lo-fi, dub, techno, minimal, trance, glitch, experimental), 24 user slots stored in `UserPresets/user_01.syk` ... `user_24.syk` inside the plugin folder (shared between projects), **morphing** between kits and MIDI Program Change.
-- **Launch Control XL 3** (`extras/`): four custom-mode templates for Novation Components (`SYNCUTOR_MIX_1-8.syx`, `SYNCUTOR_MIX_9-16.syx`, `SYNCUTOR_MACROS_1-8.syx`, `SYNCUTOR_MACROS_9-16.syx`; MIDI channels 16, 15, 13 and 14) and `DUCKTILAR_MODE_-_SYNCUTOR_LCXL3.xpj`, an MPC project holding the matching MIDI-learn assignments. Send the `.syx` files to the controller with Novation Components; the `.xpj` needs the LCXL3 script installed on the MPC.
+- **Launch Control XL 3** (`extras/`): four custom-mode templates for Novation Components (`SYNCUTOR_MIX_1-8.syx`, `SYNCUTOR_MIX_9-16.syx`, `SYNCUTOR_MACROS_1-8.syx`, `SYNCUTOR_MACROS_9-16.syx`; MIDI channels 16, 15, 13 and 14) and `DUCKTILAR_MODE_-_SYNCUTOR_LCXL3.xpj`, an MPC project holding the matching MIDI-learn assignments. Send the `.syx` files to the controller with Novation Components; the `.xpj` needs the [LCXL3 script](https://github.com/fuzboxz/mpc-launchcontrolxl-mk3/) installed on the MPC.
 
 ## Documentation
 
