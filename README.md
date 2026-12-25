@@ -1,7 +1,7 @@
 # Syncutor SY-16
 
 A synthetic percussion instrument plugin for the MPC Live.
-Tested on first generation, consuming about 40% of CPU with near full poliphony & plenty of macro and internal modulations, chromatic layering and FX, everything automatized.
+
 **16 independent voices, one per pad**, with a skin designed for the touchscreen, the Q-Links and the Novation Launch Control 3 controllers.
 
 ![Selector](docs/screenshots/0_selector.png)
@@ -21,6 +21,8 @@ Tested on first generation, consuming about 40% of CPU with near full poliphony 
 *All images in `docs/screenshots` are real screenshots from an MPC Live running version 2.3.x.*
 
 ## Features (version 2.3.2)
+
+Tested on first generation, consuming about 40% of CPU with near full poliphony & plenty of macro and internal modulations, chromatic layering and FX, everything automatized. working flawless.
 
 - **16 independent voices**, one per pad (base note 36 by default), each with:
   - **12 oscillator modes (A-L)**: sine, FM, two sines, two oscillators, pulse FM, noise, phase modulation with feedback, ring modulation to AM, hard sync, wavefolder, 6-oscillator metal and Karplus-Strong string (block diagrams in `docs/oscillators`).
