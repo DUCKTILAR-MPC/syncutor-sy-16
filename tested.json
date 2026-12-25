@@ -1,4 +1,5 @@
 [
+  { "id": "syncutor-sy-16", "version": "2.3.2", "device": "MPC Live", "firmware": "3.10.1", "date": "2026-12-25","result": "pass"},
   { "id": "syncutor-sy-16", "version": "2.1.2", "device": "MPC Live", "firmware": "3.10.1", "date": "2026-12-24","result": "pass"},
   { "id": "syncutor-sy-16", "version": "2.1.1", "device": "MPC Live", "firmware": "3.10.1", "date": "2026-12-22","result": "pass"},
   { "id": "syncutor-sy-16", "version": "2.1.0", "device": "MPC Live", "firmware": "3.10.1", "date": "2026-12-19","result": "pass"},
