@@ -45,6 +45,17 @@ inline float sin01(float ph)
 
 inline float wrap01(float p) { return p - std::floor(p); }
 
+// 2.3.2 (CPU): 2^x without libm. Range-reduced to [-0.5, 0.5] and a degree-6 polynomial: relative error ~1e-7 (far below 0.001 cent),
+// used where the audio thread needs an exp2 / pow10 for every sample (pitch sweep, noise low-pass, reverb damping).
+inline float fastExp2(float x)
+{
+    x = x < -120.0f ? -120.0f : (x > 120.0f ? 120.0f : x);
+    const float fi = std::floor(x + 0.5f), f = x - fi;
+    const float p = 1.0f + f * (0.693147181f + f * (0.240226507f + f * (0.0555041087f + f * (0.00961812911f + f * (0.00133335581f + f * 0.000154035304f)))));
+    union { uint32_t u; float fl; } b; b.u = (uint32_t)((int)fi + 127) << 23;
+    return p * b.fl;
+}
+
 inline float softClip(float x)
 {
     if (x > 3.0f) x = 3.0f; else if (x < -3.0f) x = -3.0f;
@@ -137,7 +148,8 @@ struct Reverb
     void snap(float size01) { sizeS = 0.5f + size01; preS = 0.1f + 0.15f * size01; }     // used when the reverb wakes up: no glide from an old Size
     static inline float allpass(DelayLine& d, int len, float x)
     {
-        const float del = d.b[(size_t)((d.w - len + d.n) % d.n)];
+        int ri = d.w - len; if (ri < 0) ri += d.n;                 // 2.3.2 (CPU): no integer modulo per sample
+        const float del = d.b[(size_t)ri];
         const float w = x + 0.6f * del;
         d.write(w);
         return del - 0.6f * w;
@@ -149,18 +161,20 @@ struct Reverb
     {
         const float sizeT = 0.5f + size01;                       // 0.5 .. 1.5
         const float preT = 0.1f + 0.15f * size01;                // early reflections arrive 0.1 .. 0.25 s after the sound (pre-delay, not an echo)
-        const float fadeT = 1.2f * size01;                       // the tail blooms in over 0 .. 1.2 s after a pause (restarts when the input was silent for 250 ms)
+        const float fadeT = 0.15f * size01;                      // 2.3.1: the tail blooms in over 0 .. 150 ms after a pause (restarts when the input was silent for 250 ms)
         const float gapS = 0.25f * sr, invSr = 1.0f / sr, tgC = 1.0f - std::exp(-1.0f / (0.004f * sr));
         const float dampA = 1.0f - std::exp(-kTwoPi * 7500.0f / sr);
         const float tailG_ = std::min(1.0f, 2.0f * balance);
         const float erG = 0.6f * std::min(1.0f, 2.0f * (1.0f - balance));
         bool useDamp = std::fabs(damp) > 0.005f;
-        float dA = 0.0f;
+        float dA = 0.0f, dK = 1.0f, dA1 = 0.0f, dA2 = 0.0f, dA3 = 0.0f;
         if (useDamp)
         {
-            const float fc = damp < 0.0f ? 18000.0f * std::pow(400.0f / 18000.0f, -damp)
-                                         : 20.0f * std::pow(3000.0f / 20.0f, damp);
-            dA = 1.0f - std::exp(-kTwoPi * std::min(fc, 0.45f * sr) / sr);
+            const float fc = damp < 0.0f ? 14000.0f * std::pow(300.0f / 14000.0f, -damp)             // 2.3.1: low-pass 14 kHz .. 300 Hz
+                                         : 300.0f * std::pow(14000.0f / 300.0f, damp);               //         high-pass 300 Hz .. 14 kHz
+            dA = std::tan(3.14159265f * std::min(fc, 0.45f * sr) / sr);                 // SVF g
+            dK = 1.4142f * std::pow(0.045f, 0.1f * std::fabs(damp));                   // 2.3.1: resonance 10 % at both ends of the knob, 0 % in the middle
+            dA1 = 1.0f / (1.0f + dA * (dA + dK)); dA2 = dA * dA1; dA3 = dA * dA2;
         }
         for (int i = 0; i < n; ++i)
         {
@@ -190,7 +204,7 @@ struct Reverb
             {
                 ph[j] += (0.07f + 0.013f * (float)j) / sr; if (ph[j] >= 1.0f) ph[j] -= 1.0f;
                 const float len = kBase[j] * sizeS * sr + 5.0f * sin01(ph[j]);
-                const float g = std::pow(10.0f, -3.0f * len / (std::max(0.3f, rt60) * sr));
+                const float g = fastExp2(-9.96578428f * len / (std::max(0.3f, rt60) * sr));     // 10^(-3 len / (rt60 sr))
                 float y = line[j].read(len);
                 lp[j] += dampA * (y - lp[j]);
                 y = lp[j] * g;
@@ -206,10 +220,9 @@ struct Reverb
                 for (int c = 0; c < 2; ++c)
                 {
                     float v = *w[c];
-                    dmp[c][0] += dA * (v - dmp[c][0]);
-                    if (damp < 0.0f) { dmp[c][1] += dA * (dmp[c][0] - dmp[c][1]); v = dmp[c][1]; }
-                    else { const float h = v - dmp[c][0]; dmp[c][1] += dA * (h - dmp[c][1]); v = h - dmp[c][1]; }
-                    *w[c] = v;
+                    const float v3 = v - dmp[c][1], v1 = dA1 * dmp[c][0] + dA2 * v3, v2 = dmp[c][1] + dA2 * dmp[c][0] + dA3 * v3;
+                    dmp[c][0] = 2.0f * v1 - dmp[c][0]; dmp[c][1] = 2.0f * v2 - dmp[c][1];
+                    *w[c] = damp < 0.0f ? v2 : v - dK * v1 - v2;
                 }
             }
             L[i] = eL * erG + wl * tailG_ * tailG;
@@ -301,7 +314,7 @@ struct Stretcher
     void process(const float* L, const float* R, float* oL, float* oR, int n, float amount, float maxLag)
     {
         if (bl.empty()) return;
-        const double r = std::exp(-2.3 * (double)amount);
+        const double r = std::exp(-4.2 * std::pow((double)amount, 1.5));      // 2.1.1: read speed 1 -> 1/66 at 100 % (was 1/10)
         const double kLagMin = 300.0;
         for (int i = 0; i < n; ++i)
         {
@@ -330,85 +343,192 @@ struct Stretcher
     }
 };
 
-// Shuffler: amount 0..50%  -> at every 1/16 slice, with probability = amount*2 the output plays audio from 1..7 slices ago.
-//           amount 51..100% -> the last chunk of audio is played BACKWARDS (reverse); the chunk length changes with the knob
-//                              (1/4 note at 51% down to 1/32 at 100%) and varies randomly from cycle to cycle.
-// The effect is mixed from 65% dry / 35% wet (just above 0%) to 15% dry / 85% wet (100%).
+// Granular scatter (2.3.1): Hann-windowed grains (fade in / fade out, no clicks) read from the recent input at random positions.
+// Hop = half the grain length, so the overlapped windows add up to a constant level.
+struct Granulator
+{
+    static constexpr int kBuf = 1 << 17, kMask = kBuf - 1;
+    std::vector<float> bl, br;
+    long long w = 0; int hop = 0; uint32_t rng = 777u;
+    struct G { long long pos = 0; int age = 0, len = 1; bool on = false; } g[4];
+    void init() { bl.assign((size_t)kBuf, 0.0f); br.assign((size_t)kBuf, 0.0f); clear(); }
+    void clear() { std::fill(bl.begin(), bl.end(), 0.0f); std::fill(br.begin(), br.end(), 0.0f); w = 0; hop = 0; for (auto& x : g) x.on = false; }
+    float rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float)(rng >> 8) * (1.0f / 16777216.0f); }
+    // t 0..1 = position inside the granular zone (grain 120 ms -> 30 ms, scatter 60 ms -> 1/2 beat). run=false only records.
+    void process(const float* L, const float* R, float* oL, float* oR, int n, float t, float beatS, float sr, bool run)
+    {
+        if (bl.empty()) return;
+        const int len = (int)((0.12f - 0.09f * t) * sr);
+        const float jit = std::max(0.06f * sr, std::min(0.5f * beatS, 0.5f * sr)) * t + 0.06f * sr * (1.0f - t);
+        for (int i = 0; i < n; ++i)
+        {
+            bl[(size_t)(w & kMask)] = L[i]; br[(size_t)(w & kMask)] = R[i]; ++w;
+            if (!run) { oL[i] = L[i]; oR[i] = R[i]; continue; }
+            if (--hop <= 0)
+            {
+                hop = std::max(32, len / 2);
+                for (auto& x : g) if (!x.on) { x.on = true; x.age = 0; x.len = std::max(64, len); x.pos = w - x.len - (long long)(rnd() * jit); break; }
+            }
+            float sl = 0.0f, sr_ = 0.0f;
+            for (auto& x : g)
+            {
+                if (!x.on) continue;
+                const float win = 0.5f - 0.5f * std::cos(6.2831853f * (float)x.age / (float)x.len);
+                const size_t k = (size_t)((x.pos + x.age) & kMask);
+                sl += bl[k] * win; sr_ += br[k] * win;
+                if (++x.age >= x.len) x.on = false;
+            }
+            oL[i] = sl; oR[i] = sr_;
+        }
+    }
+};
+
+// Shuffler (2.1.1). The knob works in two zones:
+//   0..80 %   BUFFER BREAK: the recent audio is cut into tempo-synced slices (1/4 ... 1/32 as the knob goes up: six steps) and re-ordered by patterns:
+//             stutter loop, 4-slice re-order, random skip-back, pair swap, half-gate and reversed slices. A new pattern is chosen every 8 slices;
+//             the more knob, the more often a pattern runs and the more complex the patterns. The slices follow the song position when the host plays.
+//   80..100 % REVERSE: the last chunk of audio is played backwards (1/4 note at 80 % down to 1/32 at 100 %), chunk length varying from cycle to cycle.
+// The effect is mixed 45 % dry / 55 % effect.
 struct Shuffler
 {
-    static constexpr int kMax = 1 << 18;
+    static constexpr int kMax = 1 << 18, kMask = kMax - 1;
     std::vector<float> bl, br;
-    int w = 0; float cnt = 0.0f, curLen = 1.0f; float curD = 0.0f, prevD = 0.0f; int fade = 64; uint32_t rng = 12345u;
-    int revStart = 0; bool lastRev = false;
+    long long w = 0;                                   // absolute write position (the buffer is indexed with & kMask)
+    double beat = 0.0; long long lastIdx = -1, grpSeed = -1 << 20;
+    long long src = -1, prevSrc = -1, capA = 0, capB = 0; bool srcRev = false, prevRev = false;
+    int cnt = 0, fade = 64, sliceLen = 4410, prevLen = 4410, pid = 0, perm = 0; bool altered = false;
+    uint32_t rng = 12345u;
+    float rcnt = 0.0f, rcurLen = 1.0f; int revStart = 0; bool lastRev = false;     // (old reverse zone, unused)
+    long long mIdx = -1, mStart = 0; int mLen = 4410, mCnt = 0, mOp = 0;                // mangler
     void init() { bl.assign((size_t)kMax, 0.0f); br.assign((size_t)kMax, 0.0f); clear(); }
-    void clear() { std::fill(bl.begin(), bl.end(), 0.0f); std::fill(br.begin(), br.end(), 0.0f); w = 0; cnt = 0; curLen = 1.0f; curD = prevD = 0; fade = 64; revStart = 0; lastRev = false; }
+    void clear() { std::fill(bl.begin(), bl.end(), 0.0f); std::fill(br.begin(), br.end(), 0.0f); w = 0; resetState(); }
+    void resetState() { lastIdx = -1; grpSeed = -1 << 20; src = prevSrc = -1; srcRev = prevRev = false; cnt = 0; fade = 64; altered = false; rcnt = 0; rcurLen = 1; revStart = 0; lastRev = false; mIdx = -1; mOp = 0; mCnt = 0; }
     float rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float)(rng >> 8) * (1.0f / 16777216.0f); }
-    inline void tap(float d, float inL, float inR, float& l, float& r) const
-    {
-        if (d < 1.0f) { l = inL; r = inR; return; }
-        int k = w - (int)d; if (k < 0) k += kMax;
-        l = bl[(size_t)k]; r = br[(size_t)k];
-    }
-    void process(float* L, float* R, int n, float amount, float beatSamples)
+    static float hash01(uint32_t h) { h ^= h >> 16; h *= 0x7feb352dU; h ^= h >> 15; h *= 0x846ca68bU; h ^= h >> 16; return (float)(h >> 8) * (1.0f / 16777216.0f); }
+    void process(float* L, float* R, int n, float amount, float beatSamples, double ppq, bool ppqOk)
     {
         if (bl.empty()) return;
         if (amount <= 0.001f)    // off: only keep recording so that it can start with history
         {
-            for (int i = 0; i < n; ++i) { bl[(size_t)w] = L[i]; br[(size_t)w] = R[i]; if (++w >= kMax) w = 0; }
-            curD = prevD = 0.0f; fade = 64; cnt = 0.0f; curLen = 1.0f;
+            for (int i = 0; i < n; ++i) { bl[(size_t)(w & kMask)] = L[i]; br[(size_t)(w & kMask)] = R[i]; ++w; }
+            resetState(); return;
+        }
+        const double invBeat = 1.0 / std::max(1.0, (double)beatSamples);
+        if (ppqOk) beat = ppq;
+        const bool reverse = amount >= 0.8f;            // (name kept) 80..100 %: the mangler
+        const float wet = 0.55f * std::min(1.0f, amount / 0.03f), dry = 1.0f - wet;
+        if (reverse != lastRev) { lastRev = reverse; lastIdx = -1; src = prevSrc = -1; fade = 64; mIdx = -1; mOp = 0; }
+        if (reverse)
+        {
+            // MANGLER (2.3.1): every slice is locked to the song position (1/4 at 80 % .. 1/32 at 100 %); each one is either live or one of seven
+            // manglings of the slice that just passed: reversed, stutter x2 / x4, reversed stutter, half speed, double speed x2, reversed half speed.
+            const float rr = std::min(1.0f, std::max(0.0f, (amount - 0.8f) / 0.2f));
+            static const double kMang[6] = {1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125};
+            const double mb = kMang[std::min(5, (int)(rr * 6.0f))];
+            const long long mS = std::max<long long>(256, (long long)(mb * (double)beatSamples));
+            const float pm = 0.6f + 0.4f * rr;
+            for (int i = 0; i < n; ++i)
+            {
+                const float inL = L[i], inR = R[i];
+                const long long sidx = (long long)std::floor(beat / mb);
+                if (sidx != mIdx && mIdx - sidx != 1)
+                {
+                    mIdx = sidx; mStart = w; mLen = (int)std::min<long long>(mS, kMax / 4); mCnt = 0; mOp = 0;
+                    const uint32_t h = (uint32_t)(sidx * 2654435761ULL) ^ 0x85EBCA6Bu;
+                    if (hash01(h) < pm) mOp = 1 + (int)(hash01(h * 1664525u + 1013904223u) * 7.0f) % 7;
+                    if (mStart - mLen < 0 || w - (mStart - mLen) > kMax - 2 * mLen - 128) mOp = 0;
+                }
+                float al = inL, ar = inR; float wg = 0.0f;
+                if (mOp > 0)
+                {
+                    const double B = (double)(mStart - mLen); const int len = mLen; const int c = std::min(mCnt, len - 1);
+                    double pos = B; int per = 0;
+                    switch (mOp)
+                    {
+                        case 1: pos = B + (double)(len - 1 - c); break;
+                        case 2: per = std::max(64, len / 2); pos = B + (double)(len - per) + (double)(c % per); break;
+                        case 3: per = std::max(64, len / 4); pos = B + (double)(len - per) + (double)(c % per); break;
+                        case 4: per = std::max(64, len / 2); pos = B + (double)(len - 1 - (c % per)); break;
+                        case 5: pos = B + 0.5 * (double)c; break;
+                        case 6: per = std::max(64, len / 2); pos = B + (double)((2 * c) % len); break;
+                        default: pos = B + 0.5 * (double)(len - c); break;
+                    }
+                    const long long i0 = (long long)std::floor(pos); const float fr = (float)(pos - (double)i0);
+                    const size_t a0 = (size_t)(i0 & kMask), a1 = (size_t)((i0 + 1) & kMask);
+                    float sl = bl[a0] + (bl[a1] - bl[a0]) * fr, srr = br[a0] + (br[a1] - br[a0]) * fr;
+                    float es = 1.0f;
+                    if (per > 0) { const int q = c % per; es = std::min(1.0f, std::min((float)q, (float)(per - q)) / 48.0f); }
+                    wg = std::min(1.0f, std::min((float)c, (float)(len - c)) / 96.0f);          // slice edges: live signal fills the gaps
+                    al = sl * es; ar = srr * es;
+                }
+                L[i] = inL * (1.0f - wet * wg) + wet * wg * al; R[i] = inR * (1.0f - wet * wg) + wet * wg * ar;
+                bl[(size_t)(w & kMask)] = inL; br[(size_t)(w & kMask)] = inR; ++w;
+                beat += invBeat; ++mCnt;
+            }
             return;
         }
-        const bool reverse = amount >= 0.505f;
-        const float prob = std::min(1.0f, amount * 2.0f);
-        const float sliceSamples = 0.25f * beatSamples;
-        const int maxBack = (int)std::min(7.0f, (float)(kMax - 8) / std::max(1.0f, sliceSamples));
-        // reverse chunk length: 1 beat (1/4) at 51% -> 1/8 beat (1/32) at 100%
-        const float rr = std::min(1.0f, std::max(0.0f, (amount - 0.51f) / 0.49f));
-        const float revBase = beatSamples * std::pow(0.125f, rr);
-        const float wet = (0.35f + 0.5f * amount) * std::min(1.0f, amount / 0.03f), dry = 1.0f - wet;
-        if (reverse != lastRev) { lastRev = reverse; cnt = curLen; }      // switch mode at the next sample
+        // ---- buffer break zone
+        const float t = amount / 0.8f;                                                 // 0..1 over the zone
+        static const double kSliceBeats[6] = {1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125};     // 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32
+        const double sliceBeats = kSliceBeats[std::min(5, (int)(t * 6.0f))];
+        const long long sliceS = std::max<long long>(64, (long long)(sliceBeats * (double)beatSamples));
+        const float prob = 0.25f + 0.75f * t;
         for (int i = 0; i < n; ++i)
         {
             const float inL = L[i], inR = R[i];
-            cnt += 1.0f;
-            if (cnt >= curLen)
+            const long long sidx = (long long)std::floor(beat / sliceBeats);
+            if (sidx != lastIdx && lastIdx - sidx != 1)         // a new slice starts (a tiny step back of the song position is ignored)
             {
-                cnt -= curLen; if (cnt < 0.0f || cnt >= 1.0e6f) cnt = 0.0f;
-                prevD = curD;
-                if (reverse)
+                lastIdx = sidx;
+                prevSrc = src; prevRev = srcRev; prevLen = sliceLen; sliceLen = (int)std::min<long long>(sliceS, kMax / 4); cnt = 0; fade = 0;
+                const int j = (int)(((sidx % 8) + 8) % 8); const long long grp = (sidx - j) / 8;
+                if (grp != grpSeed)
                 {
-                    static const float kMul[4] = {1.0f, 0.5f, 0.75f, 1.5f};      // chunk length varies from cycle to cycle
-                    float len = revBase * kMul[std::min(3, (int)(rnd() * 4.0f))];
-                    curLen = std::min((float)(kMax / 2 - 8), std::max(256.0f, len));
-                    revStart = w;               // chunk that just finished = [w - len, w)
+                    grpSeed = grp; const uint32_t h = (uint32_t)(grp * 2654435761ULL) ^ 0x9E3779B9u;
+                    altered = hash01(h) < prob; pid = (int)(hash01(h * 1664525u + 1013904223u) * (t < 0.4f ? 3.0f : 6.0f)); perm = (int)((h >> 8) % 3u);
                 }
-                else
+                src = -1; srcRev = false;
+                if (altered)
                 {
-                    curLen = std::max(64.0f, sliceSamples);
-                    curD = (rnd() < prob && maxBack > 0) ? sliceSamples * (float)(1 + std::min(maxBack - 1, (int)(rnd() * (float)maxBack))) : 0.0f;
+                    const long long sl = sliceLen;
+                    switch (pid)
+                    {
+                        case 0: if (j == 0) capA = w - sl; src = capA; break;                                            // stutter: loop the slice that just passed
+                        case 1:                                                                                          // re-order the last 4 slices
+                        {
+                            static const int kPerm[3][4] = {{2, 0, 3, 1}, {3, 2, 1, 0}, {1, 3, 0, 2}};
+                            if (j % 4 == 0) capB = w - 4 * sl;
+                            src = capB + (long long)kPerm[perm][j % 4] * sl; break;
+                        }
+                        case 2: src = w - (long long)(1 + std::min(5, (int)(rnd() * 6.0f))) * sl; break;                 // skip back to a random earlier slice
+                        case 3: if (j % 2 == 0) capB = w - 2 * sl; src = (j % 2 == 0) ? capB + sl : capB; break;         // swap the order of pairs
+                        case 4: if (j % 2 == 0) { if (j % 4 == 0) capA = w - sl; src = capA; } break;                    // half-gate: stutter / live
+                        default: if (j % 2 == 1) { src = w - sl; srcRev = true; } break;                                 // reversed slices alternating with live
+                    }
+                    if (src >= 0 && (src < 0 || src + sl > w || w - src > kMax - 2 * sl - 128)) src = -1;               // not (yet) in the buffer: stay live
                 }
-                fade = 0;
             }
-            float al, ar;
-            if (reverse)
+            float al = inL, ar = inR;
+            if (src >= 0)
             {
-                int k = revStart - 1 - (int)cnt; while (k < 0) k += kMax;
-                float g = 1.0f;
-                const float xf = 64.0f;
-                if (cnt < xf) g = cnt / xf; else if (cnt > curLen - xf) g = std::max(0.0f, (curLen - cnt) / xf);
-                al = bl[(size_t)k] * g; ar = br[(size_t)k] * g;
+                const int c = std::min(cnt, sliceLen - 1);
+                const long long idx = srcRev ? src + sliceLen - 1 - c : src + c;
+                al = bl[(size_t)(idx & kMask)]; ar = br[(size_t)(idx & kMask)];
             }
-            else if (fade < 64)
+            if (fade < 64)
             {
-                float bl_, br_;
+                float pl = inL, pr = inR;
+                if (prevSrc >= 0)
+                {
+                    const long long idx = prevRev ? prevSrc - 1 - fade : prevSrc + prevLen + fade;
+                    if (idx < w && w - idx < kMax - 64) { pl = bl[(size_t)(idx & kMask)]; pr = br[(size_t)(idx & kMask)]; }
+                }
                 const float f = (float)fade / 64.0f; ++fade;
-                tap(prevD, inL, inR, al, ar); tap(curD, inL, inR, bl_, br_);
-                al = al * (1.0f - f) + bl_ * f; ar = ar * (1.0f - f) + br_ * f;
+                al = pl * (1.0f - f) + al * f; ar = pr * (1.0f - f) + ar * f;
             }
-            else tap(curD, inL, inR, al, ar);
             L[i] = inL * dry + wet * al; R[i] = inR * dry + wet * ar;
-            bl[(size_t)w] = inL; br[(size_t)w] = inR;
-            if (++w >= kMax) w = 0;
+            bl[(size_t)(w & kMask)] = inL; br[(size_t)(w & kMask)] = inR; ++w;
+            beat += invBeat; ++cnt;
         }
     }
 };
@@ -416,10 +536,10 @@ struct Shuffler
 // Sample-rate reducer, 300 Hz at full (sample & hold at a lowered rate, no anti-aliasing: that is the effect).
 struct Crusher
 {
-    float ph = 0, hl = 0, hr = 0, gg = 1.0f, lpl = 0, lpr = 0; double gph = 0.0;
-    void clear() { ph = hl = hr = 0; gg = 1.0f; gph = 0.0; lpl = lpr = 0; }
+    float ph = 0, hl = 0, hr = 0, gg = 1.0f, lpl = 0, lpr = 0, wS = 0; double gph = 0.0;
+    void clear() { ph = hl = hr = 0; gg = 1.0f; gph = 0.0; lpl = lpr = 0; wS = 0; }
     // gateBeats > 0: rhythmic gate (50% duty) of that length in beats; gph0 = position in that grid (0..1) at the start of the block
-    void process(float* L, float* R, int n, float rate, float sr, float gateBeats, float bpm, double gph0)
+    void process(float* L, float* R, int n, float rate, float sr, float gateBeats, float bpm, double gph0, float wide = 0.0f)
     {
         const float inc = rate / sr;
         const bool gate = gateBeats > 0.0f;
@@ -435,25 +555,40 @@ struct Crusher
             float yl = hl, yr = hr;
             gg += ((gate ? (gph < 0.5 ? 1.0f : 0.0f) : 1.0f) - gg) * gc;
             if (gate) { gph += ginc; if (gph >= 1.0) gph -= 1.0; }
-            L[i] = yl * gg; R[i] = yr * gg;
+            yl *= gg; yr *= gg;
+            wS += (wide - wS) * 0.002f;
+            if (wS > 1.0e-4f)                      // 2.3: the mid moves into the side (wide = how much, 0.9 at SRReduce 100 %)
+            {
+                const float m = 0.5f * (yl + yr), sd = 0.5f * (yl - yr), m2 = m * (1.0f - wS), s2 = sd + m * wS;
+                yl = m2 + s2; yr = m2 - s2;
+            }
+            L[i] = yl; R[i] = yr;
         }
     }
 };
 
-// Rhythmic gater (V2.1): 50% duty, 2 ms edges; `depth` 0..1 is how far the closed half drops. Synced to the host position when it is playing.
+// Rhythmic gater (2.3.1): smooth gate shape (no hard edges), 50 % open / 50 % closed. `depth` 0..1 is how far the closed half drops.
+// Synced to the host position when it is playing. When the note value changes the gate first opens (15 ms), then switches grid, then closes again: no clicks.
 struct Gater
 {
-    float gg = 1.0f; double gph = 0.0;
-    void clear() { gg = 1.0f; gph = 0.0; }
+    float gg = 1.0f, dEff = 0.0f; double gph = 0.0; float cur = 0.0f;
+    void clear() { gg = 1.0f; dEff = 0.0f; gph = 0.0; cur = 0.0f; }
     void process(float* L, float* R, int n, float beats, float bpm, float sr, float depth, bool sync, double gph0)
     {
-        const double ginc = (double)bpm / 60.0 / (double)sr / (double)beats;
-        if (sync) gph = gph0;
-        const float gc = 1.0f - std::exp(-1.0f / (0.002f * sr));
-        const float closed = 1.0f - depth;
+        const float dc = 1.0f - std::exp(-1.0f / (0.015f * sr)), gc = 1.0f - std::exp(-1.0f / (0.0015f * sr));
+        bool change = cur > 0.0f && std::fabs(beats - cur) > 1.0e-4f;
+        if (cur <= 0.0f) { cur = beats; if (sync) gph = gph0; }
+        double ginc = (double)bpm / 60.0 / (double)sr / (double)cur;
+        if (sync && !change) gph = gph0;
         for (int i = 0; i < n; ++i)
         {
-            gg += ((gph < 0.5 ? 1.0f : closed) - gg) * gc;
+            const float tgtD = change ? 0.0f : depth;
+            dEff += (tgtD - dEff) * dc;
+            if (change && dEff < 0.01f) { cur = beats; change = false; ginc = (double)bpm / 60.0 / (double)sr / (double)cur; if (sync) gph = gph0; }
+            float x = 0.5f + 2.0f * std::cos(6.2831853f * (float)gph); x = x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+            x = x * x * (3.0f - 2.0f * x);
+            const float tg = 1.0f - (1.0f - x) * dEff;
+            gg += (tg - gg) * gc;
             gph += ginc; if (gph >= 1.0) gph -= 1.0;
             L[i] *= gg; R[i] *= gg;
         }
@@ -766,7 +901,50 @@ public:
     static constexpr int kNVb = 22;
     static int kVb(int w) { return kSelBase() + 2 + w; }
     static int kPadNote(int v) { return kSelBase() + 2 + kNVb + v; }
-    static int kSelTotal() { return kPadNote(kVoices - 1) + 1; }
+    // 2.1.1: SELECTOR page actions (momentary buttons that pop back to 0): COPY, PASTE, SOUNDSTARTER (0 = none, 1..10) and RANDOM of the selected voice
+    static int kCopy() { return kPadNote(kVoices - 1) + 1; }
+    static int kPaste() { return kCopy() + 1; }
+    static int kStarter() { return kCopy() + 2; }
+    static int kSelRandom() { return kCopy() + 3; }
+    static int kProgIn() { return kSelRandom() + 1; }          // 2.1.2: recall a kit with a CC (value 0..43 = the same numbers as Program Change)
+    // 2.1.2 CHROMATICS: banks B..H (b = 0..6) x 16 voices: an on/off switch and a root note (the note at which the voice sounds as edited)
+    static constexpr int kNBanksChr = 7;
+    static int kChrBase() { return kProgIn() + 1; }
+    static int kChrOn(int b, int v) { return kChrBase() + (b * kVoices + v) * 2; }
+    static int kChrRoot(int b, int v) { return kChrOn(b, v) + 1; }
+    // 2.1.2 B: velocity per bank/voice (% 0..200), the bank / voice shown on the CHROMATIC LAYERING page, mirrors for the page (switches of the 16 voices
+    // of the shown bank, the root and velocity faders of the shown voice), pad-hit lights of the 7 banks, and the MACROS page selector (parameter + 3 faders)
+    static int kChrVelBase() { return kChrBase() + kNBanksChr * kVoices * 2; }
+    static int kChrVel(int b, int v) { return kChrVelBase() + b * kVoices + v; }
+    static int kChrBank() { return kChrVelBase() + kNBanksChr * kVoices; }
+    static int kChrSelV() { return kChrBank() + 1; }
+    static int kChrMirOn(int v) { return kChrBank() + 2 + v; }
+    static int kChrFadRoot() { return kChrBank() + 18; }
+    static int kChrFadVel() { return kChrBank() + 19; }
+    static int kChrHit(int b) { return kChrBank() + 20 + b; }
+    static int kMacParSel() { return kChrBank() + 27; }
+    static int kMacFad(int k) { return kChrBank() + 28 + k; }
+    // 2.3: SUSTAIN switch per bank / voice, its mirror for the page, and one light per pad of each bank icon
+    static int kChrSusBase() { return kChrBank() + 31; }
+    static int kChrSus(int b, int v) { return kChrSusBase() + b * kVoices + v; }
+    static int kChrFadSus() { return kChrSusBase() + kNBanksChr * kVoices; }
+    static int kChrPadHit(int b, int p) { return kChrFadSus() + 1 + b * kVoices + p; }
+    static int kSelTotal() { return kChrPadHit(kNBanksChr - 1, kVoices - 1) + 1; }
+    // MIDI learn / automation list: ONLY these parameters are offered to the host (everything else is touch / Q-Link / internal)
+    static bool autoOK(int i)
+    {
+        if (i < kNumGlobal) return i != kBaseNote && i != kEchoPing && i != kEchoRet;
+        if (i < presetBase())
+        {
+            const int w = (i - kNumGlobal) % kPerVoice;
+            return w == kSnH || w == kLfoSync || w == kLevel || w == kPan || w == kMute || w == kSolo || w == kSend || w == kRevSend;
+        }
+        if (i == kMorphTime()) return true;
+        if (i >= kMacVal(0, 0) && i < kMacVal(kVoices, 0)) return true;     // the 4 macros of each of the 16 voices
+        if (i == kProgIn()) return true;
+        return false;
+    }
+    void addP(mpc::Param p) { p.automatable = p.automatable && autoOK(numParams()); addParam(p); }
 
     static int P(int voice, int which) { return kNumGlobal + voice * kPerVoice + which; }
 
@@ -774,6 +952,20 @@ public:
     static constexpr int kNVoiceTargets = 15, kNFxTargets = 17;
     static const char* voiceTargetName(int t) { static const char* n[kNVoiceTargets] = {"Off","Tune","Fine","Decay","Width","SwpSpd","SwpRng","LfoSpd","LfoDep","LfoShp","S/H","ShDelay","LfoSync","Mode","Choke"}; return n[t < 0 ? 0 : (t >= kNVoiceTargets ? 0 : t)]; }
     static const char* fxTargetName(int t) { static const char* n[kNFxTargets] = {"Off","EchoSync","EchoTime","EchoFdbk","EchoDamp","FiltCut","FiltRes","FiltSat","FiltType","TStretch","Shuffler","SRReduce","Compressor","RevTime","RevSize","RevDamp","RevBal"}; return n[t < 0 ? 0 : (t >= kNFxTargets ? 0 : t)]; }
+    // 2.1.1: S/H on/off and the choke group are no longer macro targets (they are set on the VOICE page / MIDI-learned); FX is no longer a macro destination.
+    // The row numbers stay as they were (saved projects keep their rows), the skin simply does not show the hidden ones.
+    static bool macRowHidden(int dest, int r) { return dest >= kVoices || r == 9 || r == 13; }
+    // a row's value as a parameter value. OSC MODE runs A..L (the choice list itself runs L..A), LFO WAVE has no Off any more (1..6)
+    float macPlain(int ti, float nn) const
+    {
+        if (ti >= kNumGlobal && ti < presetBase())
+        {
+            const int w = (ti - kNumGlobal) % kPerVoice;
+            if (w == kMode) return param(ti).toPlain(1.0f - nn);
+            if (w == kLfoShp) return (float)(1 + (int)std::lround(5.0f * nn));
+        }
+        return param(ti).toPlain(nn);
+    }
     static int macroTargetParam(int dest, int t)       // parameter number of a target, -1 = Off / invalid
     {
         if (t <= 0) return -1;
@@ -825,28 +1017,28 @@ public:
     {
         using namespace mpc;
         // ---- globals (index 0 = Master: the host nudges param 0 on prepare, harmless here)
-        addParam(floatParam("master", "Master", -40.0f, 6.0f, -3.0f, "dB", 1));
-        addParam(intParam("base_note", "BaseNote", 0, 111, 36));
-        addParam(boolParam("echo_sync", "EchoSync", true));
+        addP(floatParam("master", "Master", -40.0f, 6.0f, -3.0f, "dB", 1));
+        addP(intParam("base_note", "BaseNote", 0, 111, 36));
+        addP(boolParam("echo_sync", "EchoSync", true));
         // one knob for both modes: Sync off = 8 ms .. 1600 ms (log); Sync on = 16 note values 1/32 .. 1/1 (regular, triplet, dotted)
-        addParam(floatParam("echo_time", "EchoTime", 0.0f, 100.0f, 40.0f, "", 0));
-        addParam(floatParam("echo_fb", "EchoFdbk", 0.0f, 100.0f, 40.0f, "%", 0));
-        addParam(floatParam("echo_damp", "EchoDamp", -100.0f, 100.0f, -30.0f, "%", 0));   // feedback damping: - low-pass, + high-pass
-        addParam(boolParam("echo_ping", "PingPong", true));                              // hidden: ping-pong is always on
-        addParam(floatParam("echo_ret", "EchoRet", 0.0f, 100.0f, 100.0f, "%", 0));   // hidden return level (100%)
+        addP(floatParam("echo_time", "EchoTime", 0.0f, 100.0f, 40.0f, "", 0));
+        addP(floatParam("echo_fb", "EchoFdbk", 0.0f, 103.0f, 40.0f, "%", 0));   // 2.1.1: up to 103 %: self-oscillation (kept in check by a soft clipper in the loop)
+        addP(floatParam("echo_damp", "EchoDamp", -100.0f, 100.0f, -30.0f, "%", 0));   // feedback damping: - low-pass, + high-pass
+        addP(boolParam("echo_ping", "PingPong", true));                              // hidden: ping-pong is always on
+        addP(floatParam("echo_ret", "EchoRet", 0.0f, 100.0f, 100.0f, "%", 0));   // hidden return level (100%)
         // master section: filter -> reverb -> master -> limiter
-        addParam(logParam("filt_cut", "FiltCut", 20.0f, 20000.0f, 20000.0f, "Hz", 0));
-        addParam(floatParam("filt_res", "FiltRes", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam(floatParam("filt_sat", "FiltSat", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam(choiceParam("filt_type", "FiltType", {"LP24", "LP12", "Notch", "HP12", "HP24", "Comb"}, 0));
-        addParam(floatParam("gl_tstretch", "TStretch", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam(floatParam("gl_shuf", "Shuffler", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam(floatParam("gl_crush", "SRReduce", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam(floatParam("gl_comp", "Compressor", 0.0f, 100.0f, 0.0f, "%", 0));
-        addParam(floatParam("rev_time", "RevTime", 0.5f, 5.0f, 2.0f, "s", 1));
-        addParam(floatParam("rev_size", "RevSize", 0.0f, 100.0f, 50.0f, "%", 0));
-        addParam(floatParam("rev_damp", "RevDamp", -100.0f, 100.0f, 0.0f, "%", 0));
-        addParam(floatParam("rev_bal", "RevBal", 0.0f, 100.0f, 50.0f, "%", 0));   // 0 early reflections .. 100 tail
+        addP(logParam("filt_cut", "FiltCut", 20.0f, 20000.0f, 20000.0f, "Hz", 0));
+        addP(floatParam("filt_res", "FiltRes", 0.0f, 100.0f, 0.0f, "%", 0));
+        addP(floatParam("filt_sat", "FiltSat", 0.0f, 100.0f, 0.0f, "%", 0));
+        addP(choiceParam("filt_type", "FiltType", {"LP24", "LP12", "Notch", "HP12", "HP24", "Comb"}, 0));
+        addP(floatParam("gl_tstretch", "TStretch", 0.0f, 100.0f, 0.0f, "%", 0));
+        addP(floatParam("gl_shuf", "Shuffler", 0.0f, 100.0f, 0.0f, "%", 0));
+        addP(floatParam("gl_crush", "SRReduce", 0.0f, 100.0f, 0.0f, "%", 0));
+        addP(floatParam("gl_comp", "Compressor", 0.0f, 100.0f, 0.0f, "%", 0));
+        addP(floatParam("rev_time", "RevTime", 0.5f, 7.0f, 2.0f, "s", 1));
+        addP(floatParam("rev_size", "RevSize", 0.0f, 100.0f, 50.0f, "%", 0));
+        addP(floatParam("rev_damp", "RevDamp", -100.0f, 100.0f, 0.0f, "%", 0));
+        addP(floatParam("rev_bal", "RevBal", 0.0f, 100.0f, 50.0f, "%", 0));   // 0 early reflections .. 100 tail
 
         // ---- 16 voices
         for (int v = 0; v < kVoices; ++v)
@@ -855,61 +1047,61 @@ public:
             const int n = v + 1;
             auto I = [&](const char* s) { std::snprintf(id, sizeof(id), "v%d_%s", n, s); return (const char*)id; };
             auto N = [&](const char* s) { std::snprintf(nm, sizeof(nm), "CH%d %s", n, s); return (const char*)nm; };
-            addParam(choiceParam(I("mode"), N("Mode"), {"L", "K", "J", "I", "H", "G", "F", "E", "D", "C", "B", "A"}, 11));
-            addParam(logParam(I("tune"), N("Tune"), 30.0f, 2800.0f, 120.0f, "Hz", 0));
-            addParam(floatParam(I("fine"), N("Fine"), -100.0f, 100.0f, 0.0f, "ct", 0));
-            addParam(logParam(I("decay"), N("Decay"), 100.0f, 3000.0f, 250.0f, "ms", 0));
-            addParam(logParam(I("width"), N("Width"), 100.0f, 12000.0f, 6000.0f, "Hz", 0));
-            addParam(logParam(I("swpspd"), N("SwpSpd"), 100.0f, 2450.0f, 150.0f, "ms", 0));
-            addParam(floatParam(I("swprng"), N("SwpRng"), -100.0f, 100.0f, 50.0f, "%", 0));
-            addParam(logParam(I("lfospd"), N("LfoSpd"), 0.6f, 90.0f, 5.0f, "Hz", 1));
-            addParam(floatParam(I("lfodep"), N("LfoDep"), 0.0f, 100.0f, 0.0f, "%", 0));
-            addParam(choiceParam(I("lfoshp"), N("LfoShp"), {"Off", "Tri", "Square", "Sine", "SawUp", "SawDn", "Noise"}, 0));
-            addParam(boolParam(I("snh"), N("SnH"), false));
-            addParam(floatParam(I("fade"), N("ShDelay"), 0.0f, 1500.0f, 0.0f, "ms", 0));   // S/H: delay before the modulation appears (0..1500 ms = half of the longest Decay), followed by a fade-in of up to 450 ms
-            addParam(floatParam(I("level"), N("Level"), 0.0f, 100.0f, 80.0f, "%", 0));
-            addParam(boolParam(I("random"), N("Random"), false));
-            addParam(floatParam(I("pan"), N("Pan"), -100.0f, 100.0f, 0.0f, "%", 0));
-            addParam(boolParam(I("mute"), N("Mute"), false));
-            addParam(boolParam(I("solo"), N("Solo"), false));
-            addParam(floatParam(I("send"), N("Delay"), 0.0f, 100.0f, 0.0f, "%", 0));
-            addParam(floatParam(I("rsend"), N("Reverb"), 0.0f, 100.0f, 0.0f, "%", 0));
-            { Param m = floatParam(I("meter"), N("Meter"), 0.0f, 1.0f, 0.0f, "", 2); m.automatable = false; addParam(m); }
-            addParam(boolParam(I("lfosync"), N("LfoSync"), false));      // touch-only: LFO speed follows the tempo
+            addP(choiceParam(I("mode"), N("Mode"), {"L", "K", "J", "I", "H", "G", "F", "E", "D", "C", "B", "A"}, 11));
+            addP(logParam(I("tune"), N("Tune"), 30.0f, 2800.0f, 120.0f, "Hz", 0));
+            addP(floatParam(I("fine"), N("Fine"), -100.0f, 100.0f, 0.0f, "ct", 0));
+            addP(logParam(I("decay"), N("Decay"), 100.0f, 3000.0f, 250.0f, "ms", 0));
+            addP(logParam(I("width"), N("Width"), 100.0f, 12000.0f, 6000.0f, "Hz", 0));
+            addP(logParam(I("swpspd"), N("SwpSpd"), 100.0f, 2450.0f, 150.0f, "ms", 0));
+            addP(floatParam(I("swprng"), N("SwpRng"), -100.0f, 100.0f, 0.0f, "%", 0));
+            addP(logParam(I("lfospd"), N("LfoSpd"), 0.6f, 90.0f, 5.0f, "Hz", 1));
+            addP(floatParam(I("lfodep"), N("LfoDep"), 0.0f, 100.0f, 0.0f, "%", 0));
+            addP(choiceParam(I("lfoshp"), N("LfoShp"), {"Tri", "Tri", "Square", "Sine", "SawUp", "SawDn", "Noise"}, 3));      // 2.1.1: "Off" is gone (the LFO is always on, Sine by default); index 0 is kept only so old projects load, it behaves as Tri (the knob's first position)
+            addP(boolParam(I("snh"), N("SnH"), false));
+            addP(floatParam(I("fade"), N("ShDelay"), 0.0f, 1500.0f, 0.0f, "ms", 0));   // S/H: delay before the modulation appears (0..1500 ms = half of the longest Decay), followed by a fade-in of up to 450 ms
+            addP(floatParam(I("level"), N("Level"), 0.0f, 100.0f, 80.0f, "%", 0));
+            { Param rd = boolParam(I("random"), N("Random"), false); rd.automatable = false; addP(rd); }   // touch only: no MIDI learn / Q-Link
+            addP(floatParam(I("pan"), N("Pan"), -100.0f, 100.0f, 0.0f, "%", 0));
+            addP(boolParam(I("mute"), N("Mute"), false));
+            addP(boolParam(I("solo"), N("Solo"), false));
+            addP(floatParam(I("send"), N("Delay"), 0.0f, 100.0f, 0.0f, "%", 0));
+            addP(floatParam(I("rsend"), N("Reverb"), 0.0f, 100.0f, 0.0f, "%", 0));
+            { Param m = floatParam(I("meter"), N("Meter"), 0.0f, 1.0f, 0.0f, "", 2); m.automatable = false; addP(m); }
+            addP(boolParam(I("lfosync"), N("LfoSync"), false));      // touch-only: LFO speed follows the tempo
         }
         // ---- presets block
         {
             std::vector<std::string> cells; cells.push_back("-");
             for (int i = 0; i < kNFactory; ++i) { char b[8]; std::snprintf(b, sizeof b, "F%d", i + 1); cells.push_back(b); }
             for (int i = 0; i < kNUser; ++i) { char b[8]; std::snprintf(b, sizeof b, "U%d", i + 1); cells.push_back(b); }
-            Param sel = choiceParam("preset_sel", "PresetSel", cells, 0); sel.automatable = false; addParam(sel);
-            Param cur = choiceParam("preset_cur", "PresetCur", cells, 0); cur.automatable = false; addParam(cur);
-            Param sv = boolParam("preset_save", "PresetSave", false); sv.automatable = false; addParam(sv);
+            Param sel = choiceParam("preset_sel", "PresetSel", cells, 0); sel.automatable = false; addP(sel);
+            Param cur = choiceParam("preset_cur", "PresetCur", cells, 0); cur.automatable = false; addP(cur);
+            Param sv = boolParam("preset_save", "PresetSave", false); sv.automatable = false; addP(sv);
             for (int i = 0; i < kNUserOld; ++i)
             {
                 char id[24], nm[24]; std::snprintf(id, sizeof id, "user_used%d", i + 1); std::snprintf(nm, sizeof nm, "User%dUsed", i + 1);
-                Param u = boolParam(id, nm, false); u.automatable = false; addParam(u);
+                Param u = boolParam(id, nm, false); u.automatable = false; addP(u);
             }
         }
         for (int v = 0; v < kVoices; ++v)      // choke group: not automatable from the page (touch only), part of a kit
         {
             char id[24], nm[24]; std::snprintf(id, sizeof id, "v%d_choke", v + 1); std::snprintf(nm, sizeof nm, "CH%d Choke", v + 1);
-            addParam(choiceParam(id, nm, {"Off", "1", "2"}, 0));
+            addP(choiceParam(id, nm, {"Off", "1", "2"}, 0));
         }
-        { Param m = floatParam("morph_time", "MorphTime", 0.0f, 8.0f, 0.0f, "bars", 2); m.skew = 0.6f; addParam(m); }   // 0..8 bars, finer at the short end
+        { Param m = floatParam("morph_time", "MorphTime", 0.0f, 8.0f, 0.0f, "bars", 2); m.skew = 0.6f; addP(m); }   // 0..8 bars, finer at the short end
         for (int i = kNUserOld; i < kNUser; ++i)
         {
             char id[24], nm[24]; std::snprintf(id, sizeof id, "user_used%d", i + 1); std::snprintf(nm, sizeof nm, "User%dUsed", i + 1);
-            Param u = boolParam(id, nm, false); u.automatable = false; addParam(u);
+            Param u = boolParam(id, nm, false); u.automatable = false; addP(u);
         }
         {   // ---- macros
             std::vector<std::string> dests;
             for (int d = 0; d < kVoices; ++d) { char b[12]; std::snprintf(b, sizeof b, "V%d", d + 1); dests.push_back(b); }
             dests.push_back("FX");
-            Param sel = choiceParam("mac_sel", "MacSel", dests, 0); sel.automatable = false; addParam(sel);
-            Param selm = choiceParam("mac_selm", "MacSelM", std::vector<std::string>{"M1", "M2", "M3", "M4"}, 0); selm.automatable = false; addParam(selm);
+            Param sel = choiceParam("mac_sel", "MacSel", dests, 0); sel.automatable = false; addP(sel);
+            Param selm = choiceParam("mac_selm", "MacSelM", std::vector<std::string>{"M1", "M2", "M3", "M4"}, 0); selm.automatable = false; addP(selm);
             for (int m = 0; m < kNMacro; ++m) { char id[24], nm[24]; std::snprintf(id, sizeof id, "mac_knob%d", m + 1); std::snprintf(nm, sizeof nm, "Selected Macro%d", m + 1);
-                addParam(floatParam(id, nm, 0.0f, 100.0f, 0.0f, "%", 0)); }
+                addP(floatParam(id, nm, 0.0f, 100.0f, 0.0f, "%", 0)); }
             for (int r = 0; r < kMacRows; ++r)
             {
                 static const char* kn[3] = {"Min", "Max", "Offset"};
@@ -917,34 +1109,76 @@ public:
                 {
                     char id[24], nm[28]; std::snprintf(id, sizeof id, "mac_r%d%c", r + 1, "abc"[k]); std::snprintf(nm, sizeof nm, "MacRow%d%s", r + 1, kn[k]);
                     Param t = k == 2 ? floatParam(id, nm, -100.0f, 100.0f, 0.0f, "%", 0) : floatParam(id, nm, 0.0f, 100.0f, (k == 1 && r == 0) ? 100.0f : 0.0f, "%", 0);   // voice 1 macro 1 = Tune by default
-                    t.automatable = false; addParam(t);
+                    t.automatable = false; addP(t);
                 }
             }
             for (int r = 0; r < kMacRows; ++r) { char id[24], nm[24]; std::snprintf(id, sizeof id, "mac_info%d", r + 1); std::snprintf(nm, sizeof nm, "MacRow%dName", r + 1);
-                Param t = floatParam(id, nm, 0.0f, 1.0f, r == 0 ? 1.0f : 0.0f, "", 0); t.automatable = false; addParam(t); }
+                Param t = floatParam(id, nm, 0.0f, 1.0f, r == 0 ? 1.0f : 0.0f, "", 0); t.automatable = false; addP(t); }
             for (int d = 0; d < kNMacroDest; ++d)
                 for (int m = 0; m < kNMacro; ++m)
                 {
                     char id[24], nm[32];
                     if (d < kVoices) { std::snprintf(id, sizeof id, "v%d_macro%d", d + 1, m + 1); std::snprintf(nm, sizeof nm, "CH%d Macro%d", d + 1, m + 1); }
                     else { std::snprintf(id, sizeof id, "fx_macro%d", m + 1); std::snprintf(nm, sizeof nm, "FX Macro%d", m + 1); }
-                    addParam(floatParam(id, nm, 0.0f, 100.0f, 0.0f, "%", 0));
+                    addP(floatParam(id, nm, 0.0f, 100.0f, 0.0f, "%", 0));
                 }
             macDefaults();
         }
         {   // ---- selector / voice edit buffer
             std::vector<std::string> vn; for (int v = 0; v < kVoices; ++v) { char b[12]; std::snprintf(b, sizeof b, "CH%d", v + 1); vn.push_back(b); }
-            Param sv = choiceParam("sel_voice", "SelVoice", vn, 0); sv.automatable = false; addParam(sv);
-            Param au = boolParam("auto_sel", "AutoSelect", true); au.automatable = false; addParam(au);
+            Param sv = choiceParam("sel_voice", "SelVoice", vn, 0); sv.automatable = false; addP(sv);
+            Param au = boolParam("auto_sel", "AutoSelect", true); au.automatable = false; addP(au);
             for (int w = 0; w < kNVb; ++w)
             {
                 Param q = param(w < kPerVoice ? P(0, w) : kChoke(0));
                 q.id = "vb_" + q.id; q.name = std::string("Sel ") + q.name; if (q.name.size() > 14) q.name.resize(14);
                 if (w == kMeter || w == kRandom || w == kMute || w == kSolo) q.automatable = false;
-                addParam(q);
+                addP(q);
             }
             for (int v = 0; v < kVoices; ++v) { char id[24], nm[24]; std::snprintf(id, sizeof id, "pad_note%d", v + 1); std::snprintf(nm, sizeof nm, "Pad%dNote", v + 1);
-                Param t = floatParam(id, nm, 0.0f, 127.0f, 36.0f + (float)v, "", 0); t.automatable = false; addParam(t); }
+                Param t = floatParam(id, nm, 0.0f, 127.0f, 36.0f + (float)v, "", 0); t.automatable = false; addP(t); }
+        }
+        {   // ---- 2.1.1: selector actions
+            Param c = boolParam("sel_copy", "SelCopy", false); c.automatable = false; addP(c);
+            Param p = boolParam("sel_paste", "SelPaste", false); p.automatable = false; addP(p);
+            Param st = choiceParam("sel_starter", "SoundStarter", std::vector<std::string>{"-", "KICK", "SNARE", "CLAP", "OPEN HAT", "CLOSED HAT", "TOM", "RIDE", "LASER"}, 0); st.automatable = false; addP(st);
+            Param rd = boolParam("sel_random", "SelRandom", false); rd.automatable = false; addP(rd);
+            addP(intParam("prog_in", "ProgIn", 0, 127, 127));
+            for (int b = 0; b < kNBanksChr; ++b)
+                for (int v = 0; v < kVoices; ++v)
+                {
+                    char id[32], nm[32];
+                    std::snprintf(id, sizeof id, "chr%c_on_%d", 'b' + b, v + 1); std::snprintf(nm, sizeof nm, "Chr%c V%d", 'B' + b, v + 1);
+                    addP(boolParam(id, nm, false));
+                    std::snprintf(id, sizeof id, "chr%c_root_%d", 'b' + b, v + 1); std::snprintf(nm, sizeof nm, "Chr%c V%d Root", 'B' + b, v + 1);
+                    addP(intParam(id, nm, 0, 127, std::min(127, 36 + 16 * (b + 1))));
+                }       // idle value 127 = nothing; 0..19 factory F1..F20, 20..43 user U1..U24
+        }
+        {   // ---- 2.1.2 B: chromatic velocity, bank/voice shown, mirrors, pad lights, macro selector
+            for (int b = 0; b < kNBanksChr; ++b)
+                for (int v = 0; v < kVoices; ++v)
+                {
+                    char id[32], nm[32];
+                    std::snprintf(id, sizeof id, "chr%c_vel_%d", 'b' + b, v + 1); std::snprintf(nm, sizeof nm, "Chr%c V%d Vel", 'B' + b, v + 1);
+                    addP(intParam(id, nm, 0, 130, 100));
+                }
+            addP(choiceParam("chr_bank", "ChrBank", std::vector<std::string>{"B", "C", "D", "E", "F"}, 0));
+            { std::vector<std::string> vn; for (int v = 0; v < kVoices; ++v) { char bb[12]; std::snprintf(bb, sizeof bb, "V%d", v + 1); vn.push_back(bb); }
+              addP(choiceParam("chr_selv", "ChrVoice", vn, 0)); }
+            for (int v = 0; v < kVoices; ++v) { char id[32], nm[32]; std::snprintf(id, sizeof id, "chr_mon_%d", v + 1); std::snprintf(nm, sizeof nm, "ChrShow V%d", v + 1); addP(boolParam(id, nm, false)); }
+            addP(intParam("chr_fad_root", "ChrFadRoot", 0, 127, 52));
+            addP(intParam("chr_fad_vel", "ChrFadVel", 0, 130, 100));
+            for (int b = 0; b < kNBanksChr; ++b) { char id[32], nm[32]; std::snprintf(id, sizeof id, "chr_hit_%d", b + 1); std::snprintf(nm, sizeof nm, "ChrHit%c", 'B' + b); addP(floatParam(id, nm, 0.0f, 1.0f, 0.0f, "", 0)); }
+            addP(intParam("mac_parsel", "MacParam", 0, kMacRows - 1, 0));
+            for (int k = 0; k < 3; ++k) { static const char* kn[3] = {"Min", "Max", "Offset"}; char id[24], nm[28]; std::snprintf(id, sizeof id, "mac_fad%d", k + 1); std::snprintf(nm, sizeof nm, "MacFader%s", kn[k]);
+                addP(k == 2 ? floatParam(id, nm, -100.0f, 100.0f, 0.0f, "%", 0) : floatParam(id, nm, 0.0f, 100.0f, (k == 1) ? 100.0f : 0.0f, "%", 0)); }
+        }
+        {   // ---- 2.3: sustain switches, sustain mirror, pad lights
+            for (int b = 0; b < kNBanksChr; ++b) for (int v = 0; v < kVoices; ++v)
+            { char id[32], nm[32]; std::snprintf(id, sizeof id, "chr%c_sus_%d", 'b' + b, v + 1); std::snprintf(nm, sizeof nm, "Chr%c V%d Sus", 'B' + b, v + 1); addP(boolParam(id, nm, false)); }
+            addP(boolParam("chr_fad_sus", "ChrFadSus", false));
+            for (int b = 0; b < kNBanksChr; ++b) for (int p = 0; p < kVoices; ++p)
+            { char id[32], nm[32]; std::snprintf(id, sizeof id, "chr%c_pad_%d", 'b' + b, p + 1); std::snprintf(nm, sizeof nm, "Chr%c Pad%d", 'B' + b, p + 1); addP(floatParam(id, nm, 0.0f, 1.0f, 0.0f, "", 0)); }
         }
         if (numParams() != kSelTotal()) mpc::log("Syncutor: parameter count mismatch");
 
@@ -983,6 +1217,7 @@ public:
         if ((int)programs_.size() != kNFactory) mpc::log("Syncutor: expected %d factory programs, have %d", kNFactory, (int)programs_.size());
 
         kitCount_ = countKitParams();
+        extraPending_.reserve((size_t)kNExtra); extraWork_.reserve((size_t)kNExtra);
         for (auto& a : macDirty_) a.store(0);
         for (auto& a : macNotify_) a.store(0);
         morphSkipClear();
@@ -990,7 +1225,7 @@ public:
         morphFrom_.reserve((size_t)numParams()); morphLast_.reserve((size_t)numParams()); morphTo_.reserve((size_t)numParams()); morphIdx_.reserve((size_t)numParams());
         scanUserSlots();
         for (int v = 0; v < kVoices; ++v) { pendingReset_[v].store(0); }
-        for (int v = 0; v < kVoices; ++v) voices_[v].rng =2463534242u + 2654435761u * (uint32_t)(v + 1);
+        for (int v = 0; v < kSlots; ++v) voices_[v].rng =2463534242u + 2654435761u * (uint32_t)(v + 1);
         rng_ = 0x9E3779B9u;
     }
 
@@ -1005,8 +1240,10 @@ public:
         rev_.init(sr_);
         lim_.init(sr_);
         filt_.clear(); filt2_.clear();
-        comb_.init(); gater_.clear(); stretch_.init(); tsL_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); tsR_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); shuf_.init(); crush_.clear(); comp_.clear();
+        comb_.init(); gater_.clear(); stretch_.init(); tsL_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); tsR_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); shuf_.init(); gran_.init(); grL_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); grR_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); dryL_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); dryR_.assign((size_t)std::max(8192, maxBlockSize), 0.0f); crush_.clear(); comp_.clear();
         for (auto& v : voices_) v.smC = 1.0f - std::exp(-1.0f / (0.012f * sr_));
+        morphFrom_.assign((size_t)numParams(), 0.0f); morphTo_.assign((size_t)numParams(), 0.0f); morphLast_.assign((size_t)numParams(), 0.0f);
+        morphIdx_.reserve((size_t)numParams()); pcTarget_.assign((size_t)numParams(), 0.0f); reqCopy_.assign((size_t)numParams(), 0.0f);
     }
 
     void reset() override
@@ -1017,8 +1254,8 @@ public:
         if (delayL_.n > 0) { delayL_.clear(); delayR_.clear(); }
         lpL_ = lpR_ = 0.0f;
         filt_.clear(); filt2_.clear(); rev_.clear(); lim_.clear(); revActive_ = false; revHold_ = 0; hpL_ = hpR_ = 0.0f;
-        comb_.clear(); gater_.clear(); stretch_.clear(); shuf_.clear(); crush_.clear(); comp_.clear();
-        for (int v = 0; v < kVoices; ++v) { randHold_[v] = 0; meter_[v] = 0.0f; meterSeg_[v] = 0; set(P(v, kMeter), 0.0f); voices_[v].peak = 0.0f; }
+        comb_.clear(); gater_.clear(); stretch_.clear(); shuf_.clear(); gran_.clear(); crush_.clear(); comp_.clear();
+        for (int v = 0; v < kVoices; ++v) { randHold_[v] = 0; meter_[v] = 0.0f; meterSeg_[v] = 0; set(P(v, kMeter), 0.0f); for (int k = 0; k < kSlotsPer; ++k) voices_[v + kVoices * k].peak = 0.0f; }
         gMaster_ = std::pow(10.0f, get(kMaster) / 20.0f);
     }
 
@@ -1032,7 +1269,7 @@ public:
             const mpc::Param& pr = param(index);
             const float nv = pr.toNormalised(plain);
             for (float m : mag)
-                if (std::fabs(nv - pr.toNormalised(m)) < 0.014f) { if (std::fabs(plain - m) > 1.0e-4f) { set(index, m); macNotify_[index].store(1); } break; }
+                if (std::fabs(nv - pr.toNormalised(m)) < 0.014f) { if (std::fabs(plain - m) > 1.0e-4f) { set(index, m); qn(index, 3); } break; }
             return;
         }
         if (index == kPresetSel()) { const int c = (int)std::lround(plain); if (c >= 1 && c <= kNPresetCells) presetTouched(c); return; }
@@ -1045,8 +1282,10 @@ public:
         const int v = (index - kNumGlobal) / kPerVoice;
         const int which = (index - kNumGlobal) % kPerVoice;
         if (v < 0 || v >= kVoices) return;
+        if (which == kSwpRng && plain != 0.0f && std::fabs(plain) < 4.0f) { set(index, 0.0f); qn(index, 3); return; }        // magnet: close to Off it snaps to Off
         vbMirror(which, v, plain);
         if (which == kLfoSync) syncDirty_.fetch_or(1u << v);
+        if (which == kMode) { qn(P(v, kFade), 3); if (v == selVoiceNow()) qn(kVb(kFade), 3); }       // the fade-in text depends on the mode (F: max 400 ms)
         if (which == kRandom && plain >= 0.5f)
         {
             randomizeVoice(v);          // never touches Level, Pan, Mute, Solo, Send or Fine
@@ -1063,41 +1302,43 @@ public:
         for (int i = 0; i < n; ++i) sendL_[i] = sendR_[i] = revL_[i] = revR_[i] = 0.0f;
 
         baseNote_ = getInt(kBaseNote);
+        { const int pr = progInReq_.exchange(-1); if (pr >= 0) { recallProgram(pr); set(kProgIn(), 127.0f); } }       // back to the idle value so a saved project never recalls anything by itself
         ppqOk_ = ctx.transport.playing && ctx.transport.ppqValid; ppq_ = ctx.transport.ppqPos;
         bpm_ = (ctx.transport.tempoValid && ctx.transport.bpm > 20.0) ? (float)ctx.transport.bpm : 120.0f;
+        if (extraReq_.exchange(false)) applyExtrasPending();
         morphStep(n, ctx.transport);
         macroStep();
-        // presets: tell the host about the new values a few at a time, and let the touched cell pop back after ~120 ms
+        for (int b = 0; b < kNBanksChr; ++b)
+        {
+            if (const uint32_t a = chrPadArm_[b]) { chrPadArm_[b] = 0; for (int q = 0; q < kVoices; ++q) if (a & (1u << q)) { chrPadHold_[b][q] = (int)(0.11f * sr_); if (get(kChrPadHit(b, q)) < 0.5f) { set(kChrPadHit(b, q), 1.0f); qn(kChrPadHit(b, q), 3); } } }
+            for (int q = 0; q < kVoices; ++q) if (chrPadHold_[b][q] > 0 && (chrPadHold_[b][q] -= n) <= 0) { chrPadHold_[b][q] = 0; set(kChrPadHit(b, q), 0.0f); qn(kChrPadHit(b, q), 3); }
+        }
+        // Host notifications are never sent from here directly: every source only raises a flag (qn) and flushNotify() sends a few per block
+        // (urgent ones first). The audio thread therefore never spends more than a handful of host calls in one block.
         if (presetNotify_.exchange(false))
         {
-            notifyCursor_ = 0;
-            // the parameters that the Q-Links of the visible pages control are told to the host first (the full sweep below takes several blocks)
-            for (int i = 0; i < kNumGlobal; ++i) macNotify_[i].store(1);
-            for (int w = 0; w < kNVb; ++w) macNotify_[kVb(w)].store(1);
-            for (int m = 0; m < kNMacro; ++m) macNotify_[kMacKnob(m)].store(1);
-            macNotify_[kSelVoice()].store(1); macNotify_[kMorphTime()].store(1);
-        }
-        if (notifyCursor_ >= 0)
-        {
-            int budget = 48;
-            while (notifyCursor_ < numParams() && budget > 0)
-            {
-                const int i = notifyCursor_++;
-                if (isKitParam(i) || i >= presetBase()) { notifyHostParameterChanged(i); --budget; }
-            }
-            if (notifyCursor_ >= numParams()) notifyCursor_ = -1;
+            for (int i = 0; i < numParams(); ++i) if (isKitParam(i) || (i >= presetBase() && i < kChrBase())) qn(i, 1);          // slow sweep of the kit and the pages (the 500 chromatic switches have no control on screen)
+            for (int i = kChrBank(); i < kChrSusBase(); ++i) qn(i, 1); qn(kChrFadSus(), 1);                                                // the mirrors shown on the chromatic / macro pages
+            for (int i = 0; i < kNumGlobal; ++i) qn(i, 2);                                                   // what the Q-Links of the visible pages control goes first
+            for (int w = 0; w < kNVb; ++w) qn(kVb(w), 2);
+            for (int m = 0; m < kNMacro; ++m) qn(kMacKnob(m), 2);
+            qn(kSelVoice(), 2); qn(kMorphTime(), 2);
         }
         if (const uint32_t d = syncDirty_.exchange(0))     // the speed / time knobs change their text when SYNC is toggled
         {
-            for (int v = 0; v < kVoices; ++v) if (d & (1u << v)) notifyHostParameterChanged(P(v, kLfoSpd));
-            if (d & (1u << 16)) notifyHostParameterChanged(kEchoTime);
+            for (int v = 0; v < kVoices; ++v) if (d & (1u << v)) qn(P(v, kLfoSpd), 3);
+            if (d & (1u << 16)) qn(kEchoTime, 3);
         }
         if (presetSelArm_.exchange(0)) selHold_ = (int)(0.12f * sr_);
         else if (selHold_ > 0)
         {
             selHold_ -= n;
-            if (selHold_ <= 0) { selHold_ = 0; set(kPresetSel(), 0.0f); notifyHostParameterChanged(kPresetSel()); }
+            if (selHold_ <= 0) { selHold_ = 0; set(kPresetSel(), 0.0f); qn(kPresetSel(), 3); }
         }
+        if (const uint32_t a = pulseArm_.exchange(0)) for (int b = 0; b < 4; ++b) if (a & (1u << b)) pulseHold_[b] = (int)(0.15f * sr_);
+        for (int b = 0; b < 4; ++b)          // the selector's momentary buttons pop back to idle
+            if (pulseHold_[b] > 0 && (pulseHold_[b] -= n) <= 0)
+            { pulseHold_[b] = 0; const int idx = b == 0 ? kCopy() : (b == 1 ? kPaste() : (b == 2 ? kStarter() : kSelRandom())); set(idx, 0.0f); qn(idx, 3); }
         anySolo_ = false;
         for (int v = 0; v < kVoices; ++v) if (getBool(P(v, kSolo))) { anySolo_ = true; break; }
 
@@ -1110,7 +1351,7 @@ public:
             {
                 randHold_[v] = (int)(0.15f * sr_);
                 static const int kRandomized[] = {kMode, kTune, kDecay, kWidth, kSwpSpd, kSwpRng, kLfoShp, kLfoSpd, kLfoDep, kSnH};
-                for (int w : kRandomized) notifyHostParameterChanged(P(v, w));
+                for (int w : kRandomized) qn(P(v, w), 3);
             }
             else if (randHold_[v] > 0)
             {
@@ -1119,11 +1360,11 @@ public:
                 {
                     randHold_[v] = 0;
                     set(P(v, kRandom), 0.0f);
-                    notifyHostParameterChanged(P(v, kRandom));
+                    qn(P(v, kRandom), 3);
                 }
             }
         }
-        for (int v = 0; v < kVoices; ++v) if (voices_[v].active) refresh(v);
+        for (int sl = 0; sl < kSlots; ++sl) if (voices_[sl].active) refresh(sl);
 
         int pos = 0;
         for (int e = 0; e < ctx.numMidiEvents; ++e)
@@ -1136,6 +1377,7 @@ public:
         render(L, R, pos, n);
 
         updateMeters(n);
+        flushNotify();
 
         processEcho(L, R, n, ctx.transport);
 
@@ -1148,7 +1390,7 @@ public:
             {
                 if (!fxAsleep_)
                 {
-                    filt_.clear(); filt2_.clear(); comb_.clear(); gater_.clear(); stretch_.clear(); shuf_.clear(); crush_.clear(); comp_.clear(); lim_.clear();
+                    filt_.clear(); filt2_.clear(); comb_.clear(); gater_.clear(); stretch_.clear(); shuf_.clear(); gran_.clear(); crush_.clear(); comp_.clear(); lim_.clear();
                     hpL_ = hpR_ = 0.0f; fxAsleep_ = true;
                 }
                 return;
@@ -1159,14 +1401,32 @@ public:
     }
 
     // 12-segment level meters per voice (peak with ~250 ms fall), published as read-only parameters
+    // ---- host notifications: flag now (any thread), send later, a few per block, most urgent first -------------------------------------
+    void qn(int i, uint8_t lvl) { if (i < 0 || i >= kMaxParams) return; qDirty_.store(true, std::memory_order_relaxed); uint8_t c = macNotify_[i].load(); while (c < lvl && !macNotify_[i].compare_exchange_weak(c, lvl)) {} }
+    void flushNotify()
+    {
+        if (!qDirty_.exchange(false, std::memory_order_relaxed)) return;      // 2.3.2 (CPU): nothing was flagged since the last call -> no scan of the 1175 flags
+        int budget = 14, low = 6;                          // at most 14 host calls per block; the slow ones (meters, preset sweep, morph) at most 6
+        const int T = std::min(kMaxParams, numParams());
+        for (int lvl = 3; lvl >= 1 && budget > 0; --lvl)
+            for (int k = 0; k < T && budget > 0; ++k)
+            {
+                if (lvl == 1 && low <= 0) break;
+                const int i = (macCursor_ + k) % T;
+                uint8_t c = macNotify_[i].load();
+                if (c == (uint8_t)lvl && macNotify_[i].compare_exchange_strong(c, 0)) { notifyHostParameterChanged(i); --budget; if (lvl == 1) --low; }
+            }
+        macCursor_ = (macCursor_ + 11) % std::max(1, T);
+        if (budget <= 0 || low <= 0) qDirty_.store(true, std::memory_order_relaxed);        // more flags may be waiting: come back next block
+    }
     void updateMeters(int n)
     {
         const float fall = std::exp(-(float)n / (0.25f * sr_));
         for (int v = 0; v < kVoices; ++v)
         {
-            Voice& x = voices_[v];
-            meter_[v] = std::max(x.peak, meter_[v] * fall);
-            x.peak = 0.0f;
+            float pk = 0.0f;
+            for (int k = 0; k < kSlotsPer; ++k) { Voice& xs = voices_[v + kVoices * k]; pk = std::max(pk, xs.peak); xs.peak = 0.0f; }
+            meter_[v] = std::max(pk, meter_[v] * fall);
             int seg = 0;
             if (meter_[v] > 0.0f)
             {
@@ -1177,10 +1437,15 @@ public:
             if (seg != meterSeg_[v])
             {
                 meterSeg_[v] = seg;
-                set(P(v, kMeter), (float)seg / 12.0f);
-                notifyHostParameterChanged(P(v, kMeter));
-                if (v == selVoiceNow()) notifyHostParameterChanged(kVb(kMeter));
+                set(P(v, kMeter), (float)seg / 12.0f);        // the value is always current; the host is told at most ~50 times a second (below)
+                meterDirty_ |= 1u << v;
             }
+        }
+        if (++meterTick_ >= 6)
+        {
+            meterTick_ = 0;
+            for (int v = 0; v < kVoices; ++v) if (meterDirty_ & (1u << v)) { qn(P(v, kMeter), 1); if (v == selVoiceNow()) qn(kVb(kMeter), 1); }
+            meterDirty_ = 0;
         }
     }
 
@@ -1195,6 +1460,40 @@ public:
         return !(w == kMeter || w == kRandom || w == kMute || w == kSolo);
     }
     int countKitParams() const { int c = 0; for (int i = 0; i < numParams(); ++i) if (isKitParam(i)) ++c; return c; }
+    // 2.1.2 B: a user preset also holds the macro assignments (min/max/offset of every row), the macro positions and the whole CHROMATIC LAYERING setup.
+    // They follow the kit values in the slot: [kit values][extras]. Older slots (kit values only) still load and leave macros / chromatic as they are.
+    static constexpr int kNExtraV212 = 3668;      // slots written by 2.1.2 (no sustain): they load without the extras
+    static constexpr int kNExtra = kNMacroDest * kNMacro * kMacRows * 3 + kNMacroDest * kNMacro + kNBanksChr * kVoices * 4;
+    bool slotOk(int s) const { return (int)slots_[s].size() == kitCount_ || (int)slots_[s].size() == kitCount_ + kNExtra; }
+    bool slotFull(int s) const { return (int)slots_[s].size() == kitCount_ + kNExtra; }
+    void collectExtras(std::vector<float>& o) const
+    {
+        for (int d = 0; d < kNMacroDest; ++d) for (int m = 0; m < kNMacro; ++m) for (int r = 0; r < kMacRows; ++r)
+        { const MacroRow& w = macRow_[d][m][r]; o.push_back(w.mn); o.push_back(w.mx); o.push_back(w.off); }
+        for (int d = 0; d < kNMacroDest; ++d) for (int m = 0; m < kNMacro; ++m) o.push_back(get(kMacVal(d, m)));
+        for (int b = 0; b < kNBanksChr; ++b) for (int v = 0; v < kVoices; ++v) { o.push_back(get(kChrOn(b, v))); o.push_back(get(kChrRoot(b, v))); o.push_back(get(kChrVel(b, v))); o.push_back(get(kChrSus(b, v))); }
+    }
+    void queueExtrasLocked(int slot)      // slotMx_ is held by the caller
+    {
+        std::lock_guard<std::mutex> lk(extraMx_);
+        extraPending_.assign(slots_[slot].begin() + kitCount_, slots_[slot].end());
+        extraReq_.store(true);
+    }
+    void applyExtrasPending()             // audio thread: the macro rows / chromatic setup of the preset that was just loaded
+    {
+        { std::lock_guard<std::mutex> lk(extraMx_); extraWork_.swap(extraPending_); }
+        if ((int)extraWork_.size() != kNExtra) return;
+        size_t k = 0;
+        macLoading_ = true; chrLoading_ = true;
+        for (int d = 0; d < kNMacroDest; ++d) for (int m = 0; m < kNMacro; ++m) for (int r = 0; r < kMacRows; ++r)
+        { MacroRow& w = macRow_[d][m][r]; w.mn = extraWork_[k++]; w.mx = extraWork_[k++]; w.off = extraWork_[k++]; }
+        for (int d = 0; d < kNMacroDest; ++d) for (int m = 0; m < kNMacro; ++m) set(kMacVal(d, m), extraWork_[k++]);
+        for (int b = 0; b < kNBanksChr; ++b) for (int v = 0; v < kVoices; ++v) { set(kChrOn(b, v), extraWork_[k++]); set(kChrRoot(b, v), extraWork_[k++]); set(kChrVel(b, v), extraWork_[k++]); set(kChrSus(b, v), extraWork_[k++]); }
+        macLoading_ = false; chrLoading_ = false;
+        macLoadBuffer(); chrRefresh();
+        for (int i = 0; i < kNMacroDest * kNMacro; ++i) { macDirty_[i].store(0); macAge_[i] = 0; }     // the loaded sound already contains what the macros did
+        presetNotify_.store(true);
+    }
 
     // ---- user kits as files: <plugin folder>/UserPresets/user_01.syk .. user_16.syk (shared by every project that uses the plugin)
     static void anchor() {}
@@ -1222,11 +1521,12 @@ public:
         FILE* f = std::fopen(slotFile(slot).c_str(), "rb"); if (!f) return false;
         uint32_t hdr[2] = {0, 0};
         // 'SKY1'. Kits saved by V2.0 have 16 values fewer (no choke groups): they load with the choke groups Off
-        bool ok = std::fread(hdr, 4, 2, f) == 2 && hdr[0] == 0x31594B53u && ((int)hdr[1] == kitCount_ || (int)hdr[1] == kitCount_ - kVoices);
+        bool ok = std::fread(hdr, 4, 2, f) == 2 && ((hdr[0] == 0x31594B53u && ((int)hdr[1] == kitCount_ || (int)hdr[1] == kitCount_ - kVoices)) || (hdr[0] == 0x32594B53u && ((int)hdr[1] == kitCount_ + kNExtra || (int)hdr[1] == kitCount_ + kNExtraV212)));
         std::vector<float> v;
         if (ok) { v.resize(hdr[1]); ok = std::fread(v.data(), 4, v.size(), f) == v.size(); }
         std::fclose(f);
         if (ok && (int)v.size() < kitCount_) v.resize((size_t)kitCount_, 0.0f);
+        if (ok && (int)v.size() == kitCount_ + kNExtraV212) v.resize((size_t)kitCount_);       // 2.1.2 slot: kit values only
         if (ok) slots_[slot] = std::move(v);
         return ok;
     }
@@ -1239,7 +1539,7 @@ public:
         ::mkdir(dir.c_str(), 0777);
 #endif
         FILE* f = std::fopen(slotFile(slot).c_str(), "wb"); if (!f) return false;
-        const uint32_t hdr[2] = {0x31594B53u, (uint32_t)slots_[slot].size()};
+        const uint32_t hdr[2] = {(int)slots_[slot].size() == kitCount_ + kNExtra ? 0x32594B53u : 0x31594B53u, (uint32_t)slots_[slot].size()};
         bool ok = std::fwrite(hdr, 4, 2, f) == 2 && std::fwrite(slots_[slot].data(), 4, slots_[slot].size(), f) == slots_[slot].size();
         std::fclose(f);
         return ok;
@@ -1247,7 +1547,7 @@ public:
     void scanUserSlots()        // UI thread only (never from process)
     {
         std::lock_guard<std::mutex> lk(slotMx_);
-        for (int s = 0; s < kNUser; ++s) { readSlotFile(s); set(kUserUsed(s), (int)slots_[s].size() == kitCount_ ? 1.0f : 0.0f); }
+        for (int s = 0; s < kNUser; ++s) { readSlotFile(s); set(kUserUsed(s), slotOk(s) ? 1.0f : 0.0f); }
         presetNotify_.store(true);
     }
 
@@ -1267,7 +1567,7 @@ public:
             return true;
         }
         const int slot = cell - kNFactory - 1;
-        if (slot < 0 || slot >= kNUser || (int)slots_[slot].size() != kitCount_) return false;
+        if (slot < 0 || slot >= kNUser || !slotOk(slot)) return false;
         int k = 0;
         for (int i = 0; i < numParams(); ++i) out[(size_t)i] = isKitParam(i) ? slots_[slot][(size_t)k++] : get(i);
         return true;
@@ -1332,9 +1632,9 @@ public:
             morphLast_[(size_t)i] = get(i);
         }
         if (done) { morphing_.store(false); presetNotify_.store(true); return; }
-        int budget = 64;                                                  // keep the screen following, a few parameters per block
+        int budget = 8;                                                   // keep the screen following, a few parameters per block (sent by flushNotify)
         const int cnt = (int)morphIdx_.size();
-        while (budget-- > 0 && cnt > 0) { notifyHostParameterChanged(morphIdx_[(size_t)(morphCursor_ % cnt)]); ++morphCursor_; }
+        while (budget-- > 0 && cnt > 0) { qn(morphIdx_[(size_t)(morphCursor_ % cnt)], 1); ++morphCursor_; }
     }
 
     // runs on the host/UI thread when a cell of the preset page is touched
@@ -1353,13 +1653,14 @@ public:
             {
                 std::vector<float>& sv = slots_[slot]; sv.clear();
                 for (int i = 0; i < numParams(); ++i) if (isKitParam(i)) sv.push_back(get(i));
+                collectExtras(sv);
                 writeSlotFile(slot);
                 set(kUserUsed(slot), 1.0f); set(kPresetSave(), 0.0f);
                 set(kPresetCur(), (float)cell);
                 presetNotify_.store(true);
                 return;
             }
-            if (!readSlotFile(slot) && (int)slots_[slot].size() != kitCount_) return;     // empty slot: nothing to load
+            if (!readSlotFile(slot) && !slotOk(slot)) return;     // empty slot: nothing to load
         }
         std::vector<float> tgt;
         tgt.resize((size_t)numParams());
@@ -1375,6 +1676,7 @@ public:
             const int slot = cell - kNFactory - 1;
             int k = 0;
             for (int i = 0; i < numParams(); ++i) tgt[(size_t)i] = isKitParam(i) ? slots_[slot][(size_t)k++] : get(i);
+            if (slotFull(slot)) queueExtrasLocked(slot);
         }
         const float bars = get(kMorphTime());
         if (bars < 0.02f && !morphing_.load())
@@ -1395,11 +1697,11 @@ public:
     {
         std::lock_guard<std::mutex> lk(slotMx_);
         auto putU32 = [&out](uint32_t v) { for (int i = 0; i < 4; ++i) out.push_back((uint8_t)(v >> (8 * i))); };
-        putU32(0x3154494Bu);                                    // 'KIT1'
-        putU32((uint32_t)kitCount_);
-        uint32_t mask = 0;
-        for (int s = 0; s < kNUser; ++s) if ((int)slots_[s].size() == kitCount_) mask |= 1u << s;
-        putU32(mask);
+        putU32(0x3254494Bu);                                    // 'KIT2': slots hold the kit values and, when saved by 2.1.2, the macro / chromatic extras
+        putU32((uint32_t)kitCount_); putU32((uint32_t)kNExtra);
+        uint32_t mask = 0, fmask = 0;
+        for (int s = 0; s < kNUser; ++s) { if (slotOk(s)) mask |= 1u << s; if (slotFull(s)) fmask |= 1u << s; }
+        putU32(mask); putU32(fmask);
         for (int s = 0; s < kNUser; ++s)
             if (mask & (1u << s))
                 for (float f : slots_[s]) { uint32_t b; std::memcpy(&b, &f, 4); putU32(b); }
@@ -1415,17 +1717,21 @@ public:
         std::lock_guard<std::mutex> lk(slotMx_);
         size_t pos = 0;
         auto getU32 = [&](uint32_t& v) { if (pos + 4 > n) return false; v = 0; for (int i = 0; i < 4; ++i) v |= (uint32_t)d[pos + (size_t)i] << (8 * i); pos += 4; return true; };
-        uint32_t magic = 0, cnt = 0, mask = 0;
+        uint32_t magic = 0, cnt = 0, mask = 0, ecnt = 0, fmask = 0;
         for (auto& sl : slots_) sl.clear();
-        if (!getU32(magic) || magic != 0x3154494Bu || !getU32(cnt) || ((int)cnt != kitCount_ && (int)cnt != kitCount_ - kVoices) || !getU32(mask)) { macDefaults(); macAfterLoad(); return; }
+        const bool okMagic = getU32(magic) && (magic == 0x3154494Bu || magic == 0x3254494Bu);
+        const bool v2 = magic == 0x3254494Bu;
+        if (!okMagic || !getU32(cnt) || (v2 ? (int)cnt != kitCount_ : ((int)cnt != kitCount_ && (int)cnt != kitCount_ - kVoices))
+            || (v2 && (!getU32(ecnt) || ((int)ecnt != kNExtra && (int)ecnt != kNExtraV212))) || !getU32(mask) || (v2 && !getU32(fmask))) { macDefaults(); macAfterLoad(); return; }
         for (int s = 0; s < kNUser; ++s)
         {
             if (!(mask & (1u << s))) continue;
-            std::vector<float> v; v.reserve(cnt);
-            for (uint32_t k = 0; k < cnt; ++k) { uint32_t b; if (!getU32(b)) { v.clear(); break; } float f; std::memcpy(&f, &b, 4); v.push_back(f); }
-            if (v.size() == cnt) { v.resize((size_t)kitCount_, 0.0f); slots_[s] = std::move(v); }      // V2.0 kits: choke groups Off
+            const uint32_t len = cnt + ((v2 && (fmask & (1u << s))) ? ecnt : 0u);
+            std::vector<float> v; v.reserve(len);
+            for (uint32_t k = 0; k < len; ++k) { uint32_t b; if (!getU32(b)) { v.clear(); break; } float f; std::memcpy(&f, &b, 4); v.push_back(f); }
+            if (v.size() == len) { if ((int)len < kitCount_) v.resize((size_t)kitCount_, 0.0f); if ((int)ecnt == kNExtraV212 && (int)v.size() > kitCount_) v.resize((size_t)kitCount_); slots_[s] = std::move(v); }      // V2.0 kits: choke groups Off
         }
-        for (int s = 0; s < kNUser; ++s) { readSlotFile(s); set(kUserUsed(s), (int)slots_[s].size() == kitCount_ ? 1.0f : 0.0f); }
+        for (int s = 0; s < kNUser; ++s) { readSlotFile(s); set(kUserUsed(s), slotOk(s) ? 1.0f : 0.0f); }
         presetNotify_.store(true);
         uint32_t mm = 0;
         macDefaults();
@@ -1456,28 +1762,114 @@ public:
     {
         vbLoading_ = true;
         const int v = selVoiceNow();
-        for (int w = 0; w < kNVb; ++w) { set(kVb(w), w < kPerVoice ? get(P(v, w)) : get(kChoke(v))); macNotify_[kVb(w)].store(1); }
+        for (int w = 0; w < kNVb; ++w) { set(kVb(w), w < kPerVoice ? get(P(v, w)) : get(kChoke(v))); qn(kVb(w), 3); }
         vbLoading_ = false;
-        macNotify_[kSelVoice()].store(1);
+        qn(kSelVoice(), 3);
     }
     void vbMirror(int w, int voice, float plain)      // a real voice parameter changed: follow it in the buffer if it is the selected voice
     {
         if (vbLoading_ || voice != selVoiceNow()) return;
-        vbLoading_ = true; set(kVb(w), plain); vbLoading_ = false; macNotify_[kVb(w)].store(1);
+        vbLoading_ = true; set(kVb(w), plain); vbLoading_ = false; qn(kVb(w), w == kMeter ? 1 : 3);
     }
     void selParamChanged(int index, float plain)
     {
+        if (index >= kChrBase()) { chrMacParamChanged(index, plain); return; }
         if (index == kSelVoice()) { if (!vbLoading_) vbLoad(); return; }
+        if (index == kProgIn()) { const int n = (int)std::lround(plain); if (n >= 0 && n < kNPresetCells) progInReq_.store(n); return; }
+        if (index == kCopy() || index == kPaste() || index == kStarter() || index == kSelRandom()) { selAction(index, plain); return; }
         if (index == kBaseNote) return;
         if (index >= kVb(0) && index < kVb(0) + kNVb)
         {
             if (vbLoading_) return;
             const int w = index - kVb(0), v = selVoiceNow();
+            if (w == kSwpRng && plain != 0.0f && std::fabs(plain) < 4.0f) { vbLoading_ = true; set(index, 0.0f); vbLoading_ = false; qn(index, 3); set(P(v, kSwpRng), 0.0f); return; }
+            if (w == kRandom) { set(P(v, kRandom), plain); return; }     // RANDOM: not under vbLoading_, so every value it changes is mirrored back to the VOICE page
             vbLoading_ = true; set(w < kPerVoice ? P(v, w) : kChoke(v), plain); vbLoading_ = false;
             return;
         }
     }
-    void padNotesRefresh() { for (int v = 0; v < kVoices; ++v) { vbLoading_ = true; set(kPadNote(v), (float)(getInt(kBaseNote) + v)); vbLoading_ = false; macNotify_[kPadNote(v)].store(1); } }
+    // ---- 2.1.2 B: CHROMATIC LAYERING page mirrors and the MACROS page faders
+    int chrBankNow() { return std::min(kNBanksChr - 1, std::max(0, getInt(kChrBank()))); }
+    int chrVoiceNow() { return std::min(kVoices - 1, std::max(0, getInt(kChrSelV()))); }
+    void chrRefresh()           // the page shows bank X, voice Y: copy the real values into the mirrors
+    {
+        chrLoading_ = true;
+        const int b = chrBankNow(), v = chrVoiceNow();
+        for (int i = 0; i < kVoices; ++i) { set(kChrMirOn(i), get(kChrOn(b, i))); qn(kChrMirOn(i), 3); }
+        set(kChrFadRoot(), get(kChrRoot(b, v))); set(kChrFadVel(), get(kChrVel(b, v))); set(kChrFadSus(), get(kChrSus(b, v))); qn(kChrFadSus(), 3);
+        qn(kChrFadRoot(), 3); qn(kChrFadVel(), 3); qn(kChrBank(), 3); qn(kChrSelV(), 3);
+        chrLoading_ = false;
+    }
+    void macFadRefresh()
+    {
+        const bool was = macLoading_;
+        macLoading_ = true;
+        const int r = std::min(kMacRows - 1, std::max(0, getInt(kMacParSel())));
+        for (int k = 0; k < 3; ++k) { set(kMacFad(k), get(kMacRow(r, k))); qn(kMacFad(k), 3); }
+        qn(kMacParSel(), 3);
+        macLoading_ = was;
+    }
+    void chrMacParamChanged(int index, float plain)
+    {
+        if (index >= kMacParSel() && index < kMacFad(0) + 3)
+        {
+            if (macLoading_) return;
+            if (index == kMacParSel()) { macFadRefresh(); return; }
+            const int k = index - kMacFad(0), r = std::min(kMacRows - 1, std::max(0, getInt(kMacParSel())));
+            macLoading_ = true; set(kMacRow(r, k), plain); macLoading_ = false;
+            macroParamChanged(kMacRow(r, k), plain);                              // stores it in the rows, magnets, "assigned" light
+            macLoading_ = true; set(kMacFad(k), get(kMacRow(r, k))); macLoading_ = false; qn(kMacFad(k), 3);
+            return;
+        }
+        if (chrLoading_) return;
+        if (index == kChrBank() || index == kChrSelV()) { chrRefresh(); return; }
+        if (index >= kChrMirOn(0) && index < kChrMirOn(0) + kVoices) { chrLoading_ = true; set(kChrOn(chrBankNow(), index - kChrMirOn(0)), plain); chrLoading_ = false; return; }
+        if (index == kChrFadRoot()) { chrLoading_ = true; set(kChrRoot(chrBankNow(), chrVoiceNow()), plain); chrLoading_ = false; return; }
+        if (index == kChrFadVel())
+        {
+            float pl = plain;
+            chrLoading_ = true;
+            if (pl >= 96.0f && pl <= 104.0f && pl != 100.0f) { pl = 100.0f; set(kChrFadVel(), pl); qn(kChrFadVel(), 3); }       // magnet at 100 %
+            set(kChrVel(chrBankNow(), chrVoiceNow()), pl); chrLoading_ = false; return;
+        }
+        if (index == kChrFadSus()) { chrLoading_ = true; set(kChrSus(chrBankNow(), chrVoiceNow()), plain); chrLoading_ = false; return; }
+        if (index >= kChrPadHit(0, 0) && index <= kChrPadHit(kNBanksChr - 1, kVoices - 1)) return;
+        if (index >= kChrHit(0) && index < kChrHit(0) + kNBanksChr) return;
+        // a real chromatic parameter changed (project / preset load, automation): follow it if it is the one shown
+        const int b = chrBankNow(), v = chrVoiceNow();
+        chrLoading_ = true;
+        if (index >= kChrBase() && index < kChrVelBase() && ((index - kChrBase()) & 1) == 0)
+        { const int bb = (index - kChrBase()) / 2 / kVoices, i = (index - kChrBase()) / 2 % kVoices; if (bb == b) { set(kChrMirOn(i), plain); qn(kChrMirOn(i), 3); } }
+        if (index == kChrRoot(b, v)) { set(kChrFadRoot(), plain); qn(kChrFadRoot(), 3); }
+        if (index == kChrVel(b, v)) { set(kChrFadVel(), plain); qn(kChrFadVel(), 3); }
+        if (index == kChrSus(b, v)) { set(kChrFadSus(), plain); qn(kChrFadSus(), 3); }
+        chrLoading_ = false;
+    }
+    // ---- 2.1.1 selector actions (UI thread): COPY / PASTE the sound of a voice, SOUNDSTARTER, RANDOM of the selected voice
+    static constexpr int kNSound = 13;
+    static const int* soundParams() { static const int w[kNSound] = {kMode, kTune, kFine, kDecay, kWidth, kSwpSpd, kSwpRng, kLfoSpd, kLfoDep, kLfoShp, kSnH, kFade, kLfoSync}; return w; }
+    void selAction(int index, float plain)
+    {
+        if (vbLoading_) return;
+        const int v = selVoiceNow();
+        if (index == kStarter())
+        {
+            const int c = (int)std::lround(plain);
+            if (c < 1 || c > 8) return;
+            static const char* nm[8] = {"Kick", "Snare", "Clap", "OHat", "CHat", "Tom", "MetalRide", "Laser"};
+            std::vector<float> vals((size_t)numParams(), 0.0f);
+            fillPatch(vals, v, patchByName(nm[c - 1]));
+            for (int w : {kMode, kTune, kDecay, kWidth, kSwpSpd, kSwpRng, kLfoSpd, kLfoDep, kLfoShp, kSnH, kFade}) set(P(v, w), vals[(size_t)P(v, w)]);
+            set(P(v, kFine), 0.0f); set(P(v, kLfoSync), 0.0f);
+            pulseArm_.fetch_or(4u);
+            return;
+        }
+        if (plain < 0.5f) return;
+        if (index == kCopy()) { for (int k = 0; k < kNSound; ++k) clip_[k] = get(P(v, soundParams()[k])); clipValid_ = true; pulseArm_.fetch_or(1u); }
+        else if (index == kPaste()) { if (clipValid_) for (int k = 0; k < kNSound; ++k) set(P(v, soundParams()[k]), clip_[k]); pulseArm_.fetch_or(2u); }
+        else { set(P(v, kRandom), 1.0f); pulseArm_.fetch_or(8u); }          // the same as the RANDOM button of that voice
+    }
+    void padNotesRefresh() { for (int v = 0; v < kVoices; ++v) { vbLoading_ = true; set(kPadNote(v), (float)(getInt(kBaseNote) + v)); vbLoading_ = false; qn(kPadNote(v), 3); } }
 
     // ---- macros ---------------------------------------------------------------------------------------------------------
     struct MacroRow { float mn = 0.0f, mx = 0.0f, off = 0.0f; };      // a row is active (the macro moves that parameter) when mn != mx
@@ -1485,15 +1877,15 @@ public:
     static const char* macRowName(int dest, int r) { return r >= nMacRows(dest) ? "" : (dest < kVoices ? voiceTargetName(r + 1) : fxTargetName(r + 1)); }
     void macDefaults()
     {
-        static const int vt[4] = {1, 3, 4, 6};          // voices: Tune, Decay, Width, SwpRng
+        static const int vt[4] = {1, 6, 8, 3};          // voices (2.1.1): Tune, SwpRng, LfoDep, Decay
         static const int ft[4] = {5, 3, 16, 11};        // FX: FiltCut, EchoFdbk, RevBal, SRReduce
         for (int d = 0; d < kNMacroDest; ++d) for (int m = 0; m < kNMacro; ++m)
         {
             for (int r = 0; r < kMacRows; ++r) macRow_[d][m][r] = MacroRow{};
-            macRow_[d][m][(d < kVoices ? vt[m] : ft[m]) - 1].mx = 100.0f;
+            { MacroRow& dr = macRow_[d][m][(d < kVoices ? vt[m] : ft[m]) - 1]; dr.mx = 100.0f; if (d < kVoices && m == 1) dr.mn = 50.0f; }      // SwpRng: from Off (50 % of its bipolar range) up
         }
     }
-    int macSelDest() { return std::min(kNMacroDest - 1, std::max(0, getInt(kMacSel()))); }
+    int macSelDest() { return std::min(kVoices - 1, std::max(0, getInt(kMacSel()))); }
     int macSelMacro() { return std::min(kNMacro - 1, std::max(0, getInt(kMacSelM()))); }
     void macLoadBuffer()        // the edit panel shows the rows of the selected destination and macro, and that destination's 4 macro positions
     {
@@ -1503,17 +1895,18 @@ public:
         {
             const MacroRow& w = macRow_[sel][sm][r];
             set(kMacRow(r, 0), w.mn); set(kMacRow(r, 1), w.mx); set(kMacRow(r, 2), w.off);
-            set(kMacInfo(r), (r < nMacRows(sel) && w.mn != w.mx) ? 1.0f : 0.0f);
-            for (int k = 0; k < 3; ++k) macNotify_[kMacRow(r, k)].store(1);
-            macNotify_[kMacInfo(r)].store(1);
+            set(kMacInfo(r), (r < nMacRows(sel) && w.mn != w.mx && !macRowHidden(sel, r)) ? 1.0f : 0.0f);
+            for (int k = 0; k < 3; ++k) qn(kMacRow(r, k), 3);
+            qn(kMacInfo(r), 3);
         }
-        for (int m = 0; m < kNMacro; ++m) { set(kMacKnob(m), get(kMacVal(sel, m))); macNotify_[kMacKnob(m)].store(1); }
-        macNotify_[kMacSelM()].store(1);
+        for (int m = 0; m < kNMacro; ++m) { set(kMacKnob(m), get(kMacVal(sel, m))); qn(kMacKnob(m), 3); }
+        qn(kMacSelM(), 3);
         macLoading_ = false;
+        macFadRefresh();
     }
     void macAfterLoad()         // after a project state was loaded: show the selected destination, and forget macro moves made while loading
     {
-        macLoadBuffer(); vbLoad(); padNotesRefresh();
+        macLoadBuffer(); vbLoad(); padNotesRefresh(); chrRefresh();
         for (int i = 0; i < kNMacroDest * kNMacro; ++i) { macDirty_[i].store(0); macAge_[i] = 0; }
     }
     void macroParamChanged(int index, float plain)
@@ -1534,8 +1927,10 @@ public:
         {
             const int k = index - kMacRow(0, 0), r = k / 3;
             MacroRow& w = macRow_[sel][sm][r];
+            if (r == 5 && k % 3 != 2 && std::fabs(plain - 50.0f) < 2.5f && plain != 50.0f)       // SwpRng limits: magnet at Off (50 % of the bipolar range)
+            { macLoading_ = true; set(index, 50.0f); macLoading_ = false; qn(index, 3); return macroParamChanged(index, 50.0f); }
             (k % 3 == 0 ? w.mn : (k % 3 == 1 ? w.mx : w.off)) = plain;
-            macLoading_ = true; set(kMacInfo(r), (r < nMacRows(sel) && w.mn != w.mx) ? 1.0f : 0.0f); macLoading_ = false; macNotify_[kMacInfo(r)].store(1);
+            macLoading_ = true; set(kMacInfo(r), (r < nMacRows(sel) && w.mn != w.mx && !macRowHidden(sel, r)) ? 1.0f : 0.0f); macLoading_ = false; qn(kMacInfo(r), 3);
             return;
         }
         if (index >= kMacInfo(0) && index < kMacVal(0, 0)) return;
@@ -1543,7 +1938,7 @@ public:
         {
             const int i = index - kMacVal(0, 0);
             macDirty_[i].store(1);                                          // applied by the audio thread two blocks later (see macroStep)
-            if (i / kNMacro == sel) { macLoading_ = true; set(kMacKnob(i % kNMacro), plain); macLoading_ = false; macNotify_[kMacKnob(i % kNMacro)].store(1); }
+            if (i / kNMacro == sel) { macLoading_ = true; set(kMacKnob(i % kNMacro), plain); macLoading_ = false; qn(kMacKnob(i % kNMacro), 3); }
         }
     }
     // A macro position becomes the value of each of its active parameters: value = min + (max - min) * macro (with the offset), all in % of the
@@ -1557,28 +1952,22 @@ public:
             if (++macAge_[i] < 2) continue;
             macDirty_[i].store(0); macAge_[i] = 0;
             const int d = i / kNMacro, m = i % kNMacro;
+            if (d >= kVoices) continue;                                   // 2.1.1: no FX macros
             const float x = get(kMacVal(d, m)) * 0.01f;
             for (int r = 0; r < nMacRows(d); ++r)
             {
                 const MacroRow& c = macRow_[d][m][r];
-                if (c.mn == c.mx) continue;
+                if (c.mn == c.mx || macRowHidden(d, r)) continue;
                 const int ti = macroTargetParam(d, r + 1);
                 if (ti < 0) continue;
                 // OFFSET (bipolar): + holds the minimum until the macro has travelled that far (the minimum arrives later), - reaches the maximum early
                 const float o = c.off * 0.01f;
                 const float xs = o > 0.0f ? (x - o) / std::max(0.01f, 1.0f - o) : (o < 0.0f ? x / std::max(0.01f, 1.0f + o) : x);
                 const float nn = std::min(1.0f, std::max(0.0f, (c.mn + (c.mx - c.mn) * std::min(1.0f, std::max(0.0f, xs))) * 0.01f));
-                const float plain = param(ti).toPlain(nn);
-                if (plain != get(ti)) { set(ti, plain); macNotify_[ti].store(1); }
+                const float plain = macPlain(ti, nn);
+                if (plain != get(ti)) { set(ti, plain); qn(ti, 3); }
             }
         }
-        int budget = 64;                                  // tell the host which parameters moved (screen follows), a few per block
-        for (int k = 0; k < kSelTotal() && budget > 0; ++k)
-        {
-            const int i = (macCursor_ + k) % kSelTotal();
-            if (macNotify_[i].exchange(0)) { notifyHostParameterChanged(i); --budget; }
-        }
-        macCursor_ = (macCursor_ + 7) % kSelTotal();
     }
 
     // value text with units (the host does not append the unit label)
@@ -1592,6 +1981,17 @@ public:
         if (index >= kSelBase())
         {
             if (index == kSelVoice()) { std::snprintf(b, sizeof b, "\u2013 CH %d \u2013", (int)std::lround(v) + 1); out = b; return true; }
+            if (index == kChrBank()) { std::snprintf(b, sizeof b, "BANK %c", 'B' + (int)std::lround(v)); out = b; return true; }
+            if (index == kChrSelV()) { std::snprintf(b, sizeof b, "VOICE %d", (int)std::lround(v) + 1); out = b; return true; }
+            if (index == kChrFadRoot()) { static const char* nc[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}; const int n = (int)std::lround(v); std::snprintf(b, sizeof b, "%s%d  (%d)", nc[((n % 12) + 12) % 12], n / 12 - 2, n); out = b; return true; }
+            if (index == kChrFadVel() || (index >= kChrVelBase() && index < kChrBank())) { std::snprintf(b, sizeof b, "%d%%", (int)std::lround(v)); out = b; return true; }
+            if (index >= kMacFad(0) && index < kMacFad(0) + 3) return formatValue(kMacRow(std::min(kMacRows - 1, std::max(0, getInt(kMacParSel()))), index - kMacFad(0)), v, out);
+            if (index >= kChrBase() && index < kChrVelBase() && ((index - kChrBase()) & 1) == 0) return false;
+            if (index >= kChrBase() && index < kChrVelBase())
+            {
+                static const char* nc[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+                const int n = (int)std::lround(v); std::snprintf(b, sizeof b, "%s%d", nc[((n % 12) + 12) % 12], n / 12 - 2); out = b; return true;
+            }
             if (index >= kPadNote(0))
             {
                 static const char* nn[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -1615,7 +2015,7 @@ public:
                 if (k % 3 == 2) { if (std::fabs(v) < 0.5f) std::snprintf(b, sizeof b, "0"); else std::snprintf(b, sizeof b, "%+.0f%%", v); out = b; return true; }
                 const int ti = r < nMacRows(sel) ? macroTargetParam(sel, r + 1) : -1;      // the limit is shown in the units of the parameter ("80 Hz", "On", "HP12")
                 if (ti < 0) { out = ""; return true; }
-                const float plain = param(ti).toPlain(std::min(1.0f, std::max(0.0f, v * 0.01f)));
+                const float plain = macPlain(ti, std::min(1.0f, std::max(0.0f, v * 0.01f)));
                 std::string t; if (!formatValue(ti, plain, t)) t = param(ti).display(plain);
                 out = t; return true;
             }
@@ -1659,7 +2059,7 @@ public:
                 break;
             }
             case 1000 + kLfoDep: case 1000 + kLevel: case 1000 + kSend: case 1000 + kRevSend: pct(v); break;
-            case 1000 + kFade: std::snprintf(b, sizeof b, "%.0f ms", v); break;
+            case 1000 + kFade: { const int vv = (index - kNumGlobal) / kPerVoice; std::snprintf(b, sizeof b, "%.0f ms", getInt(P(vv, kMode)) == 6 ? v * (400.0f / 1500.0f) : v); break; }      // mode F: the whole fade-in is at most 400 ms
             case 1000 + kPan:
                 if (v < -0.5f) std::snprintf(b, sizeof b, "L%.0f", -v);
                 else if (v > 0.5f) std::snprintf(b, sizeof b, "R%.0f", v);
@@ -1676,6 +2076,8 @@ private:
     struct Voice
     {
         bool active = false;
+        bool sus = false, held = false; int note = -1;                  // 2.3: sustain mode of a chromatic note: the envelope holds while the pad is down, DECAY is then the release
+        uint32_t born = 0; int chroma = 0; float pitchMul = 1.0f;       // 2.1.2: age (for stealing), chromatic bank (0 = none) and its pitch ratio
         int mode = 0;
         uint32_t rng = 1;
         float ph1 = 0, ph2 = 0, lfoPh = 0;
@@ -1692,6 +2094,7 @@ private:
         float sLvl = 0.8f, sGl = 0.707f, sGr = 0.707f, sSend = 0, sRev = 0, sMute = 1.0f, smC = 0.002f;
         float shGain = 1.0f, shInc = 0.0f;      // S/H modulation fade-in
         float shDelayS = 0.0f;                  // samples left before the S/H modulation starts
+        float octLast = 1.0e9f, baseLast = -1.0f, fCache = 100.0f;   // cached oscillator frequency (see process)
         float fadeG = 1.0f, fadeInc = 0.0f;     // F: volume fade-in
         // V2 oscillators
         float mph[6] = {0, 0, 0, 0, 0, 0};      // K: six metal oscillators
@@ -1712,7 +2115,7 @@ private:
         {
             // LFO (modulates pitch)
             float lfo = 0.0f;
-            switch (lfoShape)   // 0 off, 1 triangle, 2 square, 3 sine, 4 saw up, 5 saw down
+            switch (lfoDepth != 0.0f ? lfoShape : 0)      // 2.3.2 (CPU): with depth 0 the LFO value is never used, so its sine / triangle is not computed (the phase and the noise value still run)   // 0 off, 1 triangle, 2 square, 3 sine, 4 saw up, 5 saw down
             {
                 case 1: lfo = 4.0f * std::fabs(lfoPh - 0.5f) - 1.0f; break;
                 case 2: lfo = lfoPh < 0.5f ? 1.0f : -1.0f; break;
@@ -1732,12 +2135,14 @@ private:
             else if (shGain < 1.0f) { shGain += shInc; if (shGain > 1.0f) shGain = 1.0f; }
             const float sweepTerm = sweepOct * pitchEnv;
             const float octBase = ((snhOn ? shSemi * shGain : 0.0f) + lfo * lfoDepth * 12.0f) * (1.0f / 12.0f);
-            float f = baseHz * std::exp2(octBase + (mode == 8 ? 0.0f : sweepTerm));    // I: the sweep only moves the slave oscillator
-            f = std::min(std::max(f, 5.0f), 0.45f / invSr);
+            const float octTot = octBase + (mode == 8 ? 0.0f : sweepTerm);              // I: the sweep only moves the slave oscillator
+            if (std::fabs(octTot - octLast) > 2.0e-5f || baseHz != baseLast)            // exp2 only while the pitch really moves (not once the sweep has settled)
+            { octLast = octTot; baseLast = baseHz; fCache = std::min(std::max(baseHz * fastExp2(octTot), 5.0f), 0.45f / invSr); }
+            const float f = fCache;
             const float inc = f * invSr;
 
             float env = amp * (atk < 1.0f ? atk : 1.0f);
-            if (mode == 5 && lfoShape != 0) env *= 1.0f - lfoDepth * 0.5f * (1.0f + lfo);                           // F: the LFO modulates the amplitude
+            if (mode == 5) env *= 1.0f - lfoDepth * 0.5f * (1.0f + lfo);                           // F: the LFO modulates the amplitude
             if (mode == 5)
             {   // F: Fade In (0..1500 ms) is a volume fade-in of the voice; the S/H switch steps the level randomly
                 if (fadeG < 1.0f) { fadeG += fadeInc; if (fadeG > 1.0f) fadeG = 1.0f; env *= fadeG; }
@@ -1800,7 +2205,7 @@ private:
                 }
                 case 8: // I: hard sync. Master = sine (keeps the body), slave = saw reset by the master; Sweep moves only the slave
                 {
-                    incS = std::min(0.45f, inc * 2.5f * std::exp2(sweepTerm));
+                    incS = std::min(0.45f, inc * 2.5f * fastExp2(sweepTerm));
                     y = 0.66f * sin01(ph1) + (0.30f + 0.25f * velGain) * amp * amp * (2.0f * ph2 - 1.0f);
                     break;
                 }
@@ -1858,13 +2263,13 @@ private:
 
             // two cascaded one-pole low-pass filters ("Width")
             float fg = filtG;
-            if (mode == 5) fg = std::min(0.95f, filtG * std::exp2(std::min(5.0f, std::max(-5.0f, sweepTerm))));      // F: the Sweep moves the Width low-pass
+            if (mode == 5) fg = std::min(0.95f, filtG * fastExp2(std::min(5.0f, std::max(-5.0f, sweepTerm))));      // F: the Sweep moves the Width low-pass
             else if (mode == 6 || mode == 4) fg = 1.0f;                                                               // G, E: Width chooses the modulator wave instead
             f1 += fg * (y - f1);
             f2 += fg * (f1 - f2);
 
             pitchEnv *= pitchCoef;
-            amp *= ampCoef;
+            if (!(sus && held)) amp *= ampCoef;
             if (atk < 1.0f) atk += atkInc;
             if (amp < 0.0001f) active = false;
             sLvl += (tLvl - sLvl) * smC; sGl += (tGl - sGl) * smC; sGr += (tGr - sGr) * smC;
@@ -1891,15 +2296,15 @@ private:
         vals[(size_t)P(v, kDecay)] = std::min(std::max(p.decay, 100.0f), 3000.0f);
         vals[(size_t)P(v, kWidth)] = p.width;        vals[(size_t)P(v, kSwpSpd)] = std::min(std::max(p.swpSpd, 100.0f), 2450.0f);
         vals[(size_t)P(v, kSwpRng)] = p.dir == 2 ? p.swpRng : (p.dir == 1 ? -p.swpRng : 0.0f);   // bipolar: + pitch falls (patch 'Down'), - pitch rises (patch 'Up'), 0 Off
-        vals[(size_t)P(v, kLfoSpd)] = p.lfoSpd;      vals[(size_t)P(v, kLfoDep)] = p.lfoDep;
-        vals[(size_t)P(v, kLfoShp)] = (float)(p.lfoShp == 0 ? 0 : (p.lfoShp == 1 ? 2 : 1));   // patch: 0 Off, 1 Square, 2 Tri -> 0 Off, 2 Square, 1 Tri
+        vals[(size_t)P(v, kLfoSpd)] = p.lfoSpd;      vals[(size_t)P(v, kLfoDep)] = p.lfoShp == 0 ? 0.0f : p.lfoDep;
+        vals[(size_t)P(v, kLfoShp)] = (float)(p.lfoShp == 0 ? 3 : (p.lfoShp == 1 ? 2 : 1));   // patch: 0 Off, 1 Square, 2 Tri -> 0 Off, 2 Square, 1 Tri
         vals[(size_t)P(v, kSnH)] = p.sh ? 1.0f : 0.0f;
         vals[(size_t)P(v, kFade)] = p.sh ? 300.0f : 0.0f;       // S/H delay (ms)
     }
 
     void randomizeVoice(int v)   // musical ranges; Level, Pan, Mute, Solo, Send and Fine are left alone
     {
-        const int shape = rnd() < 0.6f ? 0 : 1 + std::min(5, (int)(rnd() * 6.0f));   // 0 off, 1..6 tri/square/sine/saw up/saw down/noise
+        const bool useLfo = rnd() >= 0.6f; const int shape = useLfo ? 1 + std::min(5, (int)(rnd() * 6.0f)) : 3;   // 1..6 tri/square/sine/saw up/saw down/noise; no LFO = Sine at depth 0
         set(P(v, kMode), (float)std::min(11, (int)(rnd() * 12.0f)));
         set(P(v, kTune), 40.0f * std::pow(30.0f, rnd()));   // 40 Hz - 1.2 kHz
         set(P(v, kDecay), 100.0f * std::pow(30.0f, rnd()));
@@ -1908,16 +2313,17 @@ private:
         { const int d = std::min(2, (int)(rnd() * 3.0f)); set(P(v, kSwpRng), d == 0 ? 0.0f : (d == 1 ? 1.0f : -1.0f) * 90.0f * rnd()); }
         set(P(v, kLfoShp), (float)shape);
         set(P(v, kLfoSpd), 0.6f * std::pow(150.0f, rnd()));
-        set(P(v, kLfoDep), shape ? 40.0f * rnd() : 0.0f);
+        set(P(v, kLfoDep), useLfo ? 40.0f * rnd() : 0.0f);
         set(P(v, kSnH), rnd() < 0.15f ? 1.0f : 0.0f);
     }
 
     // Per-block values that follow the knobs while a voice sounds.
-    void refresh(int v)
+    void refresh(int sl)
     {
-        Voice& x = voices_[v];
+        const int v = sl % kVoices;
+        Voice& x = voices_[sl];
         x.tMute = audible(v) ? 1.0f : 0.0f;
-        x.baseHz = get(P(v, kTune)) * std::exp2(get(P(v, kFine)) * (1.0f / 1200.0f));
+        x.baseHz = get(P(v, kTune)) * std::exp2(get(P(v, kFine)) * (1.0f / 1200.0f)) * x.pitchMul;
         const float fc = get(P(v, kWidth));
         x.filtG = 1.0f - std::exp(-kTwoPi * fc / sr_);
         x.lfoHz = getBool(P(v, kLfoSync)) ? bpm_ * (1.0f / 60.0f) / kLfoDivBeats[lfoDivIndex(getNormalised(P(v, kLfoSpd)))] : get(P(v, kLfoSpd));
@@ -1928,7 +2334,7 @@ private:
             x.ksK = -6.9078f / (1.5f * 0.001f * get(P(v, kDecay)) * sr_);
         }
         x.lfoDepth = get(P(v, kLfoDep)) * 0.01f;
-        x.lfoShape = getInt(P(v, kLfoShp));   // 0 Off, 1 Tri, 2 Square, 3 Sine, 4 SawUp, 5 SawDn
+        x.lfoShape = getInt(P(v, kLfoShp)); if (x.lfoShape == 0) x.lfoShape = 1;   // 1 Tri, 2 Square, 3 Sine, 4 SawUp, 5 SawDn, 6 Noise (0 = old "Off": Tri, same as the first knob position)
         x.snhOn = getBool(P(v, kSnH));
         x.tLvl = get(P(v, kLevel)) * 0.01f;
         const float pan = get(P(v, kPan)) * 0.01f;
@@ -1947,19 +2353,44 @@ private:
         return !getBool(P(v, kMute)) && (!anySolo_ || getBool(P(v, kSolo)));
     }
 
-    void trigger(int v, int vel)
+    int allocSlot(int v)            // a free slot of the voice, otherwise the oldest one (it is restarted without a click, like a retrigger)
+    {
+        int best = v; uint32_t old = 0xFFFFFFFFu;
+        for (int k = 0; k < kSlotsPer; ++k)
+        {
+            const int sl = v + kVoices * k;
+            if (!voices_[sl].active) return sl;
+            if (voices_[sl].born < old) { old = voices_[sl].born; best = sl; }
+        }
+        return best;
+    }
+    void trigger(int v, int vel, float pitchMul = 1.0f, int chroma = 0, int note = -1, bool sus = false)
     {
         if (!audible(v)) return;
-        Voice& x = voices_[v];
+        if (chroma > 0)             // chromatic banks are monophonic per voice: the previous chromatic note of this voice is cut (5 ms)
+            for (int k = 0; k < kSlotsPer; ++k)
+            { Voice& o = voices_[v + kVoices * k]; if (o.active && o.chroma > 0 && !o.choking) { o.choking = true; o.chokeCoef = std::exp(-6.9078f / (0.005f * sr_)); } }
+        const int sl = allocSlot(v);
+        Voice& x = voices_[sl];
+        x.pitchMul = pitchMul; x.chroma = chroma; x.born = ++bornCtr_; x.note = note; x.sus = sus; x.held = sus;
         {   // choke groups: a new note silences the other voices of its group (5 ms fade, no click)
             const int grp = getInt(kChoke(v));
             if (grp > 0)
-                for (int u = 0; u < kVoices; ++u)
-                    if (u != v && voices_[u].active && !voices_[u].choking && getInt(kChoke(u)) == grp)
-                    { voices_[u].choking = true; voices_[u].chokeCoef = std::exp(-6.9078f / (0.005f * sr_)); }
+                for (int s2 = 0; s2 < kSlots; ++s2)
+                {
+                    const int u = s2 % kVoices;
+                    if (u != v && voices_[s2].active && !voices_[s2].choking && getInt(kChoke(u)) == grp)
+                    { voices_[s2].choking = true; voices_[s2].chokeCoef = std::exp(-6.9078f / (0.005f * sr_)); }
+                }
+        }
+        {   // global limit: at most kMaxActive voices sound at once (CPU safety): the oldest one fades out in 5 ms
+            int na = 0, oldest = -1; uint32_t ob = 0xFFFFFFFFu;
+            for (int s2 = 0; s2 < kSlots; ++s2)
+                if (voices_[s2].active && !voices_[s2].choking && s2 != sl) { ++na; if (voices_[s2].born < ob) { ob = voices_[s2].born; oldest = s2; } }
+            if (na >= kMaxActive && oldest >= 0) { voices_[oldest].choking = true; voices_[oldest].chokeCoef = std::exp(-6.9078f / (0.005f * sr_)); }
         }
         x.choking = false; x.chokeG = 1.0f;
-        refresh(v);
+        refresh(sl);
         x.mode = 11 - getInt(P(v, kMode));         // parameter index 0..11 = L..A
         const float velF = (float)vel / 127.0f;
         const float rng = get(P(v, kSwpRng));             // bipolar: + (UP, slider top) pitch starts high and falls, - starts low and rises, ~0 Off
@@ -1984,7 +2415,8 @@ private:
             const float fadeMs = std::min(450.0f, dly * 0.3f);
             x.shDelayS = dly * 0.001f * sr_;
             x.shGain = 0.0f; x.shInc = 1.0f / std::max(1.0f, fadeMs * 0.001f * sr_);
-            x.fadeG = dly < 1.0f ? 1.0f : 0.0f; x.fadeInc = 1.0f / std::max(1.0f, dly * 0.001f * sr_);
+            const float fms = dly * (400.0f / 1500.0f);       // 2.1.1: mode F: the volume fade-in (delay included) is at most 400 ms
+            x.fadeG = fms < 1.0f ? 1.0f : 0.0f; x.fadeInc = 1.0f / std::max(1.0f, fms * 0.001f * sr_);
         }
         x.nzS = 0.0f;
         x.pmY = 0.0f; x.incS = 0.0f; x.hpLp = x.hpLp2 = 0.0f;
@@ -2009,42 +2441,64 @@ private:
     {
         if (ev.isNoteOn())
         {
-            const int v = ev.note() - baseNote_;
-            if (v >= 0 && v < kVoices) { trigger(v, ev.velocity()); if (getBool(kAutoSel()) && v != selVoiceNow()) set(kSelVoice(), (float)v); }
+            const int nt = ev.note(), v = nt - baseNote_;
+            if (v >= kVoices) { chromaticNote(nt, v, ev.velocity()); }
+            else if (v >= 0) { trigger(v, ev.velocity()); if (getBool(kAutoSel()) && v != selVoiceNow()) set(kSelVoice(), (float)v); }
+        }
+        else if (ev.isNoteOff())
+        {
+            const int nt = ev.note();
+            for (auto& x : voices_) if (x.sus && x.held && x.note == nt) x.held = false;
         }
         else if (ev.isAllNotesOff())
         {
             for (auto& x : voices_) x.active = false;
         }
-        else if (ev.isProgramChange())
-        {
-            const int cell = (int)(ev.data[1] & 0x7F) + 1;        // Program Change 0..19 = factory F1..F20, 20..43 = user U1..U24
-            if (cell >= 1 && cell <= kNPresetCells && buildTarget(cell, pcTarget_, false))
+        else if (ev.isProgramChange()) recallProgram((int)(ev.data[1] & 0x7F));
+    }
+    void chromaticNote(int nt, int rel, int vel)       // banks B..H: every voice that is switched on in that bank plays the note chromatically; none on = silence
+    {
+        const int b = rel / kVoices - 1;
+        if (b < 0 || b >= kNBanksChr) return;
+        chrPadArm_[b] |= 1u << (rel % kVoices);                 // that pad of the bank icon lights up (a note arrived, even if no voice is on)
+        for (int v = 0; v < kVoices; ++v)
+            if (getBool(kChrOn(b, v)))
             {
-                beginMorph(pcTarget_, get(kMorphTime()));
-                set(kPresetCur(), (float)cell);
-                presetNotify_.store(true);
+                const int pc = getInt(kChrVel(b, v));
+                if (pc <= 0) continue;
+                const int vv = std::min(127, std::max(1, (vel * pc + 50) / 100));
+                trigger(v, vv, std::exp2((float)(nt - getInt(kChrRoot(b, v))) * (1.0f / 12.0f)), b + 1, nt, getBool(kChrSus(b, v)));
             }
+    }
+    void recallProgram(int pc)     // Program Change 0..19 = factory F1..F20, 20..43 = user U1..U24 (audio thread)
+    {
+        const int cell = pc + 1;
+        if (cell >= 1 && cell <= kNPresetCells && buildTarget(cell, pcTarget_, false))
+        {
+            beginMorph(pcTarget_, get(kMorphTime()));
+            if (cell > kNFactory) { std::unique_lock<std::mutex> lk(slotMx_, std::try_to_lock); if (lk.owns_lock() && slotFull(cell - kNFactory - 1)) queueExtrasLocked(cell - kNFactory - 1); }
+            set(kPresetCur(), (float)cell);
+            presetNotify_.store(true);
         }
     }
 
     void render(float* L, float* R, int from, int to)
     {
         const float invSr = 1.0f / sr_;
-        for (int v = 0; v < kVoices; ++v)
+        for (int sl = 0; sl < kSlots; ++sl)
         {
-            Voice& x = voices_[v];
+            Voice& x = voices_[sl];
             if (!x.active) continue;
             for (int i = from; i < to && x.active; ++i)
             {
                 const float y = x.process(invSr);
                 const float ay = std::fabs(y); if (ay > x.peak) x.peak = ay;
-                L[i] += y * x.sGl;
-                if (R != L) R[i] += y * x.sGr;
-                sendL_[i] += y * x.sGl * x.sSend;
-                sendR_[i] += y * x.sGr * x.sSend;
-                revL_[i] += y * x.sGl * x.sRev;
-                revR_[i] += y * x.sGr * x.sRev;
+                const float yl = y * x.sGl;
+                L[i] += yl;
+                const float yr = y * x.sGr;
+                if (R != L) R[i] += yr;
+                if (x.sSend > 1.0e-7f || x.tSend > 1.0e-7f) { sendL_[i] += yl * x.sSend; sendR_[i] += yr * x.sSend; }     // 2.3.2 (CPU): no send / reverb math for voices that send nothing
+                if (x.sRev > 1.0e-7f || x.tRev > 1.0e-7f) { revL_[i] += yl * x.sRev; revR_[i] += yr * x.sRev; }
             }
         }
     }
@@ -2061,7 +2515,7 @@ private:
         }
         else sec = echoMs(get(kEchoTime)) * 0.001f;
         const float target = std::min(std::max(sec * sr_, 32.0f), (float)(maxDelay_ - 4));
-        const float fb = get(kEchoFb) * 0.01f * 0.95f;
+        const float fb = get(kEchoFb) * 0.01f;          // 2.1.1: 103 % at the top; the soft clipper below keeps the loop bounded
         {   // sleep: nothing is being sent and the repeats have died away (silent for longer than one delay time) -> skip the loop
             float se = 0.0f; for (int i = 0; i < n; ++i) se = std::max(se, std::fabs(sendL_[i]) + std::fabs(sendR_[i]));
             if (se > 1.0e-7f) echoQuiet_ = 0;
@@ -2075,22 +2529,32 @@ private:
         float eOut = 0.0f;
         // Damp (same idea as the reverb's): negative = low-pass (repeats get darker), positive = high-pass (repeats get thinner)
         const float dv = get(kEchoDamp) * 0.01f;
-        const float gLP = dv < -0.005f ? 1.0f - std::exp(-kTwoPi * 16000.0f * std::pow(0.03f, -dv) / sr_) : 1.0f;     // 16 kHz .. 480 Hz
-        const float gHP = dv > 0.005f ? 1.0f - std::exp(-kTwoPi * 40.0f * std::pow(37.5f, dv) / sr_) : 0.0f;          // 40 Hz .. 1.5 kHz
+        const bool useE = std::fabs(dv) > 0.005f;       // 2.3: state variable filter (12 dB/oct) with resonance 40 % at both ends of the knob, 0 % in the middle
+        float eG = 0.0f, eK = 1.4142f, eA1 = 0.0f, eA2 = 0.0f, eA3 = 0.0f;
+        if (useE)
+        {
+            const float fcE = dv < 0.0f ? 14000.0f * std::pow(300.0f / 14000.0f, -dv) : 300.0f * std::pow(14000.0f / 300.0f, dv);       // 2.3.1: LP 14 kHz .. 300 Hz, HP 300 Hz .. 14 kHz
+            eG = std::tan(3.14159265f * std::min(fcE, 0.45f * sr_) / sr_);
+            eK = 1.4142f * std::pow(0.045f, 0.1f * std::fabs(dv));             // resonance 10 % at the ends of the knob
+            eA1 = 1.0f / (1.0f + eG * (eG + eK)); eA2 = eG * eA1; eA3 = eG * eA2;
+        }
 
         for (int i = 0; i < n; ++i)
         {
             dlSmooth_ += (target - dlSmooth_) * 0.0008f;
             const float yl = delayL_.read(dlSmooth_);
             const float yr = delayR_.read(dlSmooth_);
-            lpL_ += gLP * (yl - lpL_);
-            lpR_ += gLP * (yr - lpR_);
-            hpL_ += gHP * (lpL_ - hpL_);
-            hpR_ += gHP * (lpR_ - hpR_);
-            const float fl = lpL_ - hpL_, fr = lpR_ - hpR_;
+            float fl = yl, fr = yr;
+            if (useE)
+            {
+                const float a3 = yl - hpL_, a1 = eA1 * lpL_ + eA2 * a3, a2 = hpL_ + eA2 * lpL_ + eA3 * a3;
+                const float b3 = yr - hpR_, b1 = eA1 * lpR_ + eA2 * b3, b2 = hpR_ + eA2 * lpR_ + eA3 * b3;
+                lpL_ = 2.0f * a1 - lpL_; hpL_ = 2.0f * a2 - hpL_; lpR_ = 2.0f * b1 - lpR_; hpR_ = 2.0f * b2 - hpR_;
+                fl = dv < 0.0f ? a2 : yl - eK * a1 - a2; fr = dv < 0.0f ? b2 : yr - eK * b1 - b2;
+            }
             const float inL = sendL_[i], inR = sendR_[i];
-            delayL_.write(0.5f * (inL + inR) + fr * fb);      // ping-pong is always on
-            delayR_.write(fl * fb);
+            delayL_.write(0.5f * (inL + inR) + softClip(fr * fb));      // ping-pong is always on; the clipper makes feedback >= 100 % a bounded, self-oscillating tail
+            delayR_.write(softClip(fl * fb));
             L[i] += yl * ret;
             if (R != L) R[i] += yr * ret;
             eOut = std::max(eOut, std::fabs(yl) + std::fabs(yr));
@@ -2151,11 +2615,11 @@ private:
                         const float kb0 = 1.4142f; cB1_ = 1.0f / (1.0f + cG_ * (cG_ + kb0)); cB2_ = cG_ * cB1_; cB3_ = cG_ * cB2_;
                         cLfc_ = lfc_; cRes_ = res;
                     }
-                    const float fc = std::min(std::exp2(cLfc_), 0.45f * sr_);
                     float xl = L[i], xr = R[i];
                     if (useSat) { xl = softClip(xl * pre) * post; xr = softClip(xr * pre) * post; }
                     if (type == 5)
                     {
+                        const float fc = std::min(std::exp2(cLfc_), 0.45f * sr_);
                         const float dly = std::min(8000.0f, std::max(2.5f, sr_ / fc));
                         L[i] = comb_.tick(0, xl, dly, cfb, cnorm);
                         R[i] = comb_.tick(1, xr, dly, cfb, cnorm);
@@ -2181,15 +2645,27 @@ private:
                 if (!stretch_.active) { stretch_.active = true; stretch_.hop = 0; stretch_.on[0] = stretch_.on[1] = false; stretch_.rp = (double)stretch_.wa - 300.0; }
                 stretch_.process(L, R, tsL_.data() + 0, tsR_.data() + 0, n, ts, std::min(100000.0f, std::max(4410.0f, beatS)));
                 // tsL_/tsR_ hold the stretched signal; L/R still hold the dry one
-                const float wet = (0.35f + 0.5f * ts) * std::min(1.0f, ts / 0.03f);
+                const float wet = 0.55f * std::min(1.0f, ts / 0.03f);            // 2.1.1: 45 % dry / 55 % effect
                 const float* sl = tsL_.data(); const float* sr = tsR_.data();
-                for (int i = 0; i < n; ++i) { L[i] = L[i] * (1.0f - wet) + sl[i] * wet; R[i] = R[i] * (1.0f - wet) + sr[i] * wet; }
-                // from 50% up the stretched sound is also gated: 1/4. .. 1/16 (regular, dotted, triplet), slow to fast
-                static const float kGateB[8] = {1.5f, 1.0f, 0.75f, 2.0f / 3.0f, 0.5f, 0.375f, 1.0f / 3.0f, 0.25f};
-                if (ts > 0.5f || gater_.gg < 0.999f)
+                std::copy(L, L + n, dryL_.begin()); std::copy(R, R + n, dryR_.begin());      // dry copy for the granulator
+                // 2.3.1: 50..80 % granular scatter (windowed grains), from 80 % the sound is also gated: 1/8 .. 1/64 (regular and triplet), slow to fast
+                static const float kGateB[8] = {0.5f, 1.0f / 3.0f, 0.25f, 1.0f / 6.0f, 0.125f, 1.0f / 12.0f, 0.0625f, 1.0f / 24.0f};
+                if (ts > 0.5f)
                 {
-                    const int gi = std::min(7, (int)((std::max(0.5f, ts) - 0.5f) * 2.0f * 8.0f));
-                    const float depth = ts > 0.5f ? std::min(1.0f, (ts - 0.5f) / 0.04f) : 0.0f;
+                    const float tz = std::min(1.0f, (ts - 0.5f) / 0.3f);
+                    gran_.process(dryL_.data(), dryR_.data(), grL_.data(), grR_.data(), n, tz, beatS, sr_, true);
+                    const float gm = std::min(1.0f, (ts - 0.5f) / 0.04f);
+                    for (int i = 0; i < n; ++i) { L[i] = L[i] * (1.0f - wet) + (sl[i] * (1.0f - gm) + grL_[(size_t)i] * gm) * wet; R[i] = R[i] * (1.0f - wet) + (sr[i] * (1.0f - gm) + grR_[(size_t)i] * gm) * wet; }
+                }
+                else
+                {
+                    gran_.process(dryL_.data(), dryR_.data(), grL_.data(), grR_.data(), n, 0.0f, beatS, sr_, false);
+                    for (int i = 0; i < n; ++i) { L[i] = L[i] * (1.0f - wet) + sl[i] * wet; R[i] = R[i] * (1.0f - wet) + sr[i] * wet; }
+                }
+                if (ts > 0.8f || gater_.gg < 0.999f || gater_.dEff > 0.001f)
+                {
+                    const int gi = std::min(7, (int)(std::max(0.0f, ts - 0.8f) / 0.2f * 8.0f));
+                    const float depth = ts > 0.8f ? std::min(1.0f, (ts - 0.8f) / 0.02f) : 0.0f;
                     const double g0 = ppqOk_ ? std::fmod(ppq_ / (double)kGateB[gi], 1.0) : 0.0;
                     gater_.process(L, R, n, kGateB[gi], bpm, sr_, depth, ppqOk_, g0);
                 }
@@ -2198,13 +2674,15 @@ private:
             {
                 if (stretch_.active) { stretch_.active = false; }
                 stretch_.process(L, R, tsL_.data(), tsR_.data(), n, 0.0f, 4410.0f);        // keep recording
-                if (gater_.gg < 0.999f) gater_.process(L, R, n, 1.0f, bpm, sr_, 0.0f, false, 0.0);
+                std::copy(L, L + n, dryL_.begin()); std::copy(R, R + n, dryR_.begin());
+                gran_.process(dryL_.data(), dryR_.data(), grL_.data(), grR_.data(), n, 0.0f, beatS, sr_, false);
+                if (gater_.gg < 0.999f || gater_.dEff > 0.001f) gater_.process(L, R, n, 0.5f, bpm, sr_, 0.0f, false, 0.0);
             }
-            shuf_.process(L, R, n, get(kGlShuf) * 0.01f, beatS);
+            shuf_.process(L, R, n, get(kGlShuf) * 0.01f, beatS, ppq_, ppqOk_);
             const float cr = get(kGlCrush) * 0.01f;
             if (cr > 0.005f)
             {
-                crush_.process(L, R, n, sr_ * std::pow(2000.0f / sr_, cr), sr_, 0.0f, bpm, 0.0);      // V2.1: down to 2 kHz at 100% (was 300 Hz), no gate
+                crush_.process(L, R, n, sr_ * std::pow(2000.0f / sr_, cr), sr_, 0.0f, bpm, 0.0, 0.9f * std::min(1.0f, std::max(0.0f, (cr - 0.85f) / 0.15f)));      // V2.1: down to 2 kHz at 100% (was 300 Hz), no gate
             }
             else crush_.clear();
         }
@@ -2232,6 +2710,7 @@ private:
     std::vector<float> tsL_, tsR_;
     double ppq_ = 0.0; bool ppqOk_ = false;
     Shuffler  shuf_;
+    Granulator gran_; std::vector<float> grL_, grR_, dryL_, dryR_;
     Crusher   crush_;
     GlitchComp comp_;
     int       lastType_ = 0;
@@ -2239,12 +2718,18 @@ private:
     // presets
     std::mutex slotMx_;
     std::vector<float> slots_[kNUser];
-    static constexpr int kMaxParams = 640;
+    static constexpr int kMaxParams = 1536;
+    std::atomic<int> progInReq_{-1};
     MacroRow macRow_[kNMacroDest][kNMacro][kMacRows];
     std::atomic<uint8_t> macDirty_[kNMacroDest * kNMacro], macNotify_[kMaxParams];
+    std::atomic<bool> qDirty_{false};
     uint8_t macAge_[kNMacroDest * kNMacro] = {0};
-    bool macLoading_ = false, vbLoading_ = false;
-    int macCursor_ = 0;
+    bool macLoading_ = false, vbLoading_ = false, chrLoading_ = false;
+    uint32_t chrPadArm_[kNBanksChr] = {0, 0, 0, 0, 0, 0, 0}; int chrPadHold_[kNBanksChr][kVoices] = {};
+    std::atomic<bool> extraReq_{false}; std::vector<float> extraPending_, extraWork_; std::mutex extraMx_;
+    int macCursor_ = 0, meterTick_ = 0; uint32_t meterDirty_ = 0;
+    std::atomic<uint32_t> pulseArm_{0}; int pulseHold_[4] = {0, 0, 0, 0};
+    float clip_[13] = {0}; bool clipValid_ = false;
     std::atomic<bool> morphing_{false}, morphReq_{false};
     std::atomic<uint8_t> morphSkip_[kMaxParams];
     std::mutex morphMx_;
@@ -2271,7 +2756,9 @@ private:
     int   baseNote_ = 36;
     uint32_t rng_ = 1;
     float gMaster_ = 0.7f, dlSmooth_ = 11025.0f, lpL_ = 0.0f, lpR_ = 0.0f;
-    Voice voices_[kVoices];
+    static constexpr int kSlotsPer = 5, kSlots = kVoices * kSlotsPer, kMaxActive = 40;      // 80 slots (5 overlapping hits per voice); at most 40 sound at once
+    Voice voices_[kSlots];
+    uint32_t bornCtr_ = 0;
     std::atomic<uint8_t> pendingReset_[kVoices];   // bit 0: Random
     bool anySolo_ = false;
     DelayLine delayL_, delayR_;

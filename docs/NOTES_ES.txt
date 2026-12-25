@@ -1,90 +1,13 @@
-SYNCUTOR SY-16  -  V2.1 V2.1.0 (selector, voice unica, macros por parametro, presets GM, morphing)
-=====================================================================
-Copia el contenido de esta carpeta dentro de  mpc-plugin-builder-sdk\plugins\SyncutorSY-16\  (sustituye todo):
-  src\Syncutor.cpp   plugin.json   skins\   (alt_horizontal es la alternativa de siempre)
-Compilar:  python tools/build.py plugins/SyncutorSY-16
+SYNCUTOR SY-16 - NOTAS DE LA VERSION 2.3.2 (resumen desde la 2.1.0)
+Detalle completo: docs/Syncutor_SY-16_Manual_v2.3.2.pdf
 
-QUE HAY DE NUEVO (C3: SELECTOR + una sola pagina VOICE)
-- Pestanas ahora: SELECTOR - VOICE - MIX - FX - MACROS - PRESETS (6 en total; ya no existen las 16 pestanas CH1-CH16 ni la variante alt_subtabs).
-- SELECTOR: 16 pads CUADRADOS dispuestos como en la MPC (pad 1 abajo a la izquierda), transparentes y con borde crema. Cada pad muestra su nota (sigue a BASE NOTE)
-  y un pequeno vumetro horizontal (verde/amarillo/rojo, como el de OUTPUT y el del mezclador). El pad seleccionado se rellena en el AMARILLO del logo.
-  El boton AUTOSELECT esta debajo del titulo SELECTOR, entre el logo y los pads. Q-Link 13 de esa pagina tambien cambia la voz seleccionada.
-- LOGO: en SELECTOR y en VOICE, las lineas GRISES del logo hacen de doble vumetro de la voz seleccionada: con poca senal se iluminan en VIOLETA (el violeta de los pads
-  de la MPC) las lineas cercanas al centro, y segun sube el nivel se extienden hacia fuera; la ultima linea encendida (el pico) es NARANJA (el de SYNCUTOR SY-16).
-- AUTOSELECT (boton de la pestana SELECTOR, activado por defecto): al tocar un pad en la MPC la voz seleccionada pasa a ser esa (ultima nota tocada). Desactivado,
-  solo se selecciona tocando el pad en pantalla. La MPC NO permite que un plugin cambie de pestana por si mismo: para editar la voz hay que pasar a la pestana VOICE
-  (que siempre muestra la voz seleccionada, con su valor al cambiar de voz).
-- VOICE: la pagina de siempre, pero para la voz seleccionada (arriba a la izquierda "CH n"). El logo (lineas grises) hace de vumetro violeta/naranja cuando esa voz suena,
-  y hay un vumetro vertical junto al fader OUTPUT.
-- Internamente la pagina VOICE edita 22 parametros espejo (ids 540-561) de la voz elegida: cambian en los dos sentidos (macros, morphing, MIDI learn de la voz real
-  siguen funcionando igual). Ids nuevos: 538 = voz seleccionada, 539 = AutoSelect, 540-561 = espejo de la voz (540 = Mode ... 560 = LfoSync, 561 = Choke), 562-577 = nota de cada pad.
-  Total 578 parametros. Todo el mezclador (Level, Pan, envios, Mute, Solo de las 16 voces) sigue siendo parametros reales para MIDI learn, igual que las 4 macros de cada voz y de FX.
-
-QUE HAY DE NUEVO (C2: pestana MACROS rehecha)
-- Pestana MACROS entre FX y PRESETS, de izquierda a derecha:
-    1) Selector vertical VOICE 1-16 / FX (el destino).
-    2) Cuatro bloques verticales MACRO 1-4: cada uno es el knob de esa macro PARA EL DESTINO elegido y tambien su selector excluyente
-       (tocar el bloque, o mover su knob, lo selecciona; el LED naranja marca la macro activa). Los Q-Links 13, 9, 5 y 1 (columna de la izquierda) mueven
-       las 4 macros del destino elegido; son lo unico que responde a los Q-Links en esta pagina.
-    3) Dos columnas con TODOS los parametros del destino (voz: Tune, Fine, Decay, Width, SwpSpd, SwpRng, LfoSpd, LfoDep, LfoShp, S/H, ShDelay, LfoSync, Mode, Choke;
-       FX: EchoSync ... RevBal). Cada parametro tiene MIN, MAX y OFFSET para la macro elegida. Sin boton target.
-- Al cambiar de voz/FX o de macro aparecen sus mapeos listos para editar. Una macro mueve a la vez todos los parametros "activos".
-  Un parametro esta activo (LED rojo a la izquierda de su nombre) cuando MIN es distinto de MAX; con MIN = MAX la macro no lo toca.
-  Por defecto: macro 1 = Tune, 2 = Decay, 3 = Width, 4 = SwpRng (voces, 0-100 %); FX: FiltCut, EchoFdbk, RevBal, SRReduce.
-- Cada macro es un valor ABSOLUTO: su posicion fija el valor del parametro entre MIN y MAX (en % del rango del parametro; MIN > MAX invierte). MIN y MAX se
-  muestran en las unidades del parametro (80 Hz, On, HP12...).
-- OFFSET (bipolar, -100 a +100 %): + RETRASA el minimo (el parametro se queda en MIN hasta que la macro ha recorrido ese porcentaje y llega a MAX al final);
-  - ADELANTA el maximo (llega a MAX antes del final y se queda ahi). Ej.: OFFSET +50, macro al 50 % = MIN, al 75 % = mitad, al 100 % = MAX.
-- Los nombres de parametro de esta pagina van en negrita y mas grandes (si la MPC no tiene la variante Bold de la fuente, usara la normal).
-- Las asignaciones se guardan con el proyecto (no con los presets). Cargar un proyecto o un preset NO mueve los parametros.
-- Los valores del mezclador (Level, Pan, envios, Mute, Solo) siguen sin ser destinos de macro: se mapean por MIDI directamente.
-- Ids: 400 = destino, 401 = macro elegida, 402-405 = knobs de macro del destino elegido (Q-Links), 406-453 = MIN/MAX/OFFSET de las 16 filas,
-  454-469 = nombre/LED de fila, 470-537 = las 68 macros (VOICE 1 macro 1 = 470 ... FX macro 4 = 537). Total 538 parametros.
-  OJO: los ids de macro cambian respecto a la entrega C1 anterior: usa el .xpj de este zip (ya remapeado) en lugar del anterior.
-
-MAPEOS LAUNCH CONTROL XL 3 (DUCKTILAR_MODE_-_SYNCUTOR_LCXL3.xpj = tu proyecto con SOLO estos mapeos: 160 controles)
-- Se han quitado los mapeos anteriores (mezclador de la MPC, algunos FX sueltos del canal 1): ahora solo estan las 4 plantillas de Syncutor.
-- SYNCUTOR MIX 1-8 (canal MIDI 16) y MIX 9-16 (canal 15): knobs fila 1 CC13-20 = PAN, fila 2 CC21-28 = DELAY (envio), fila 3 CC29-36 = REVERB (envio),
-  faders CC5-12 = LEVEL, botones CC37-44 = SOLO, CC45-52 = MUTE.
-- SYNCUTOR MACROS 1-8 (canal 13) y 9-16 (canal 14): knobs fila 1 CC13-20 = macro 1, fila 2 CC21-28 = macro 2, fila 3 CC29-36 = macro 3, faders CC5-12 = macro 4.
-- Los botones Solo/Mute se han mapeado como interruptor normal (127 = activado). Si en tu controlador funcionan al reves, dimelo.
-- Las macros de FX (destino 17) no tienen knob en esas plantillas: se tocan en pantalla (o con los Q-Links de la pagina MACROS eligiendo FX).
-
-QUE HAY DE NUEVO (entrega B)
-- 20 presets de fabrica NUEVOS por estilos (hip-hop, trip-hop, lo-fi, dub, techno, minimal, trance, glitch, experimental),
-  con los 16 pads repartidos como una bateria General MIDI (pad 1 = nota 36):
-    1 Bombo | 2 Side stick | 3 Caja | 4 Palmas | 5 Caja electrica | 6 Tom suelo grave | 7 Charles cerrado | 8 Tom suelo agudo
-    9 Charles de pedal | 10 Tom grave | 11 Charles abierto | 12 Tom medio-grave | 13 Tom medio-agudo | 14 Crash | 15 Tom agudo | 16 Ride
-  Los 6 toms son un mismo sonido afinado en escala (los graves suenan algo mas largos). Charles cerrado, pedal y abierto
-  comparten grupo CHOKE 1 (el abierto se corta al tocar el cerrado). Panoramica de bateria vista desde el baterista.
-  Niveles medio-bajos (cada golpe suelto: bombo -6 dBFS, cajas/toms -8, rim/ride -10, charles -12) y paso bajo en el master.
-- 24 slots de usuario (antes 16), una sola pagina; FACTORY (5x4) y USER (6x4) comparten filas y SAVE esta en la cabecera de USER. Los 16 primeros slots y sus archivos
-  (UserPresets\user_01.syk ... user_16.syk) siguen valiendo. Nuevos: user_17 ... user_24.
-- MORPHING TIME (0-8 compases, mas fino en los valores cortos; imanes en 1/4, 1/2 y compases enteros, con valores intermedios posibles) en la pagina PRESETS, fader horizontal sobre los botones. Tambien en Q-Link 13 de esa pagina.
-    * 0 = cambio inmediato (incluso sin play).
-    * >0: los valores continuos se deslizan desde los actuales hasta los del preset; los interruptores y selectores
-      (modo de voz, SYNC, choke, tipo de filtro...) cambian a mitad del recorrido.
-    * Se puede cambiar el MORPHING TIME con el morph en marcha: el resto del recorrido usa el tiempo nuevo (a 0 termina al instante).
-    * Duracion en compases segun el tempo del proyecto (sin tempo valido usa 120 bpm).
-    * Si pulsas otro preset a mitad, parte de los valores actuales (sin saltos). Si mueves un control a mano
-      durante el morph, ese control se queda donde lo dejaste.
-- MIDI Program Change: 0-19 = presets de fabrica F1-F20, 20-43 = slots de usuario U1-U24 (un slot vacio se ignora).
-  Usa tambien el MORPHING TIME. Cualquier canal MIDI.
-  Nota: el selector de programas propio de la MPC (lista de programas del plugin) carga el preset al instante, sin morphing.
-
-NO SE PUEDE HACER (limite del SDK)
-- Punto 2 del plan ("seguir la ultima nota": cambiar solo a la pestana de la voz tocada): el SDK de plugins no ofrece
-  ninguna funcion para que el plugin cambie la pestana/pagina de la MPC.
-
-PARAMETROS
-- Todo lo anterior conserva su numero (tus mapeos MIDI-learn siguen valiendo). Nuevos, al final de la lista:
-  MorphTime y las luces de uso de los slots 17-24. Total: 400 parametros.
-- Un proyecto de V2.0 o de la entrega A carga bien; la celda "actual" del panel PRESETS puede mostrar otra celda hasta que cargues un preset.
-
-SIN VERIFICAR EN LA MPC: morphing con tempo real, Program Change desde una secuencia, el fader horizontal (si la tira se ve rara,
-copia los PNG de alt_horizontal sobre skins), UserPresets con 24 slots.
-
-
-REVISION Q-LINKS (V2.1.0b)
-- Tras cargar un preset, un morphing, una voz nueva o un proyecto, los valores que ven los Q-Links de las paginas visibles (FX, VOICE, macros, MORPH TIME) se envian
-  a la MPC los primeros (antes iban por orden, tardando varios bloques), y el envio por bloque sube a 64 parametros. El iman de MORPH TIME tambien avisa a la MPC.
+2.3.2  CHROMATIC LAYERING: ajustes visuales (titulos, valores mas grandes, boton STACK). Menor consumo de CPU sin cambiar el sonido.
+2.3.1  AUTOSELECT corregido; capa tactil sobre los bancos; Q-Links 1 y 2 del banco 1 para ROOT NOTE y VELOCITY; solo bancos B-F;
+       DAMP de eco/reverb 300 Hz-14 kHz con resonancia 10 %; cola de reverb maximo 150 ms;
+       TStretch: granular 50-80 %, gater suave desde 80 %; Shuffler 80-100 % = MANGLER sincronizado al tempo.
+2.3.0  Orden de pestanas SELECTOR-VOICE-MACROS-CHROMATIC LAYERING-MIX-EFFECTS-PRESETS; SELECTOR (AUTOSELECT, TOM unico, RANDOM);
+       logo-vumetro con gradiente; DAMP resonante; SRReduce estereo M/S; CHROMATIC: destello por pad, VELOCITY 0-130 %, SUSTAIN;
+       los presets de usuario guardan macros y chromatic.
+2.1.2  Polifonia 80 (5 por voz, maximo 40 sonando) y pestana CHROMATIC LAYERING.
+2.1.1  MACROS simplificada (solo voces); Shuffler en dos zonas; TStretch con stutter; plantillas LCXL3 con macros.
+Extras nuevos: memoria SYNCUTOR_FX.syx para el Launch Control XL 3 y proyecto DUCKTILAR_MODE_-_SYNCUTOR_LCXL3_LC3.xpj.

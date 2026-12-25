@@ -2,34 +2,33 @@
 
 A synthetic percussion instrument plugin for the MPC Live (first generation): **16 independent voices, one per pad**, with a skin designed for the touchscreen, the Q-Links and the Novation Launch Control XL 3.
 
-![Voice page](docs/screenshots/1_voice.png)
-![Selector page](docs/screenshots/6_selector.png)
-![Mixer page](docs/screenshots/2_mixer.png)
-![FX page](docs/3_fx.png)
-![Macros page](docs/screenshots/5_macros.png)
-![Presets page](docs/screenshots/4_presets.png)
+![Selector](docs/screenshots/0_selector.png)
+![Voice](docs/screenshots/1_voice.png)
+![Chromatic layering](docs/screenshots/3_chromatic.png)
 
+*All images in `docs/screenshots` are real screenshots from an MPC Live running version 2.3.x.*
 
-*The images in `docs/screenshots` are renders made from the skin files, not photos of a device.*
-
-## Features (version 2.1)
+## Features (version 2.3.2)
 
 - **16 independent voices**, one per pad (base note 36 by default), each with:
-  - **12 oscillator modes (A-L)**: sine, FM, two sines, two oscillators, pulse FM, noise, phase modulation with feedback, ring modulation to AM, hard sync, wavefolder, 6-oscillator metal and Karplus-Strong string. Every mode has a block diagram, waveform and spectrum in the manual (`docs/oscillators`).
+  - **12 oscillator modes (A-L)**: sine, FM, two sines, two oscillators, pulse FM, noise, phase modulation with feedback, ring modulation to AM, hard sync, wavefolder, 6-oscillator metal and Karplus-Strong string (block diagrams in `docs/oscillators`).
   - Pitch sweep, tune, fine tune, decay and a final low-pass "width" filter.
-  - LFO (Off, Tri, Square, Sine, SawUp, SawDn, Noise) with **tempo sync from 8/1 to 1/32**, sample & hold with delay and fade-in, and two choke groups.
+  - LFO with **tempo sync from 8/1 to 1/32**, sample & hold with delay and fade-in, two choke groups.
   - Random button, level, pan, mute, solo, and sends to delay and reverb.
-- **SELECTOR page**: 16 square pads laid out like the MPC, each with its note and a level meter; **AUTOSELECT** selects the voice of the pad you play. A single **VOICE page** edits the selected voice.
-- **MACROS page**: 4 macros for each voice and for the FX. Every macro moves all the parameters whose MIN / MAX / OFFSET range is active; the Q-Links drive the 4 macros of the selected destination.
-- **Mixer page** with 16 channels, meters, mute/solo and large touch bars for pan, delay and reverb. The whole mixer and the macros can be MIDI-learned.
-- **Master effects**: ping-pong delay with tempo sync, reverb, a six-type filter (including comb), glitch (**TStretch**, **Shuffler**, **SRReduce**), compressor and limiter.
-- **Presets**: 20 General MIDI factory kits (hip-hop, trip-hop, lo-fi, dub, techno, minimal, trance, glitch, experimental), 24 user slots stored in `UserPresets/user_01.syk` ... `user_24.syk` inside the plugin folder (shared between projects), **morphing** between kits and MIDI Program Change.
-- **Launch Control XL 3** (`extras/`): four custom-mode templates for Novation Components (`SYNCUTOR_MIX_1-8.syx`, `SYNCUTOR_MIX_9-16.syx`, `SYNCUTOR_MACROS_1-8.syx`, `SYNCUTOR_MACROS_9-16.syx`; MIDI channels 16, 15, 13 and 14) and `DUCKTILAR_MODE_-_SYNCUTOR_LCXL3.xpj`, an MPC project holding the matching MIDI-learn assignments. Send the `.syx` files to the controller with Novation Components; the `.xpj` needs the [LCXL3 script](https://github.com/fuzboxz/mpc-launchcontrolxl-mk3/) installed on the MPC.
+  - **Polyphony**: 5 overlapping hits per voice (80 slots, at most 40 sounding at once).
+- **Tabs**: SELECTOR - VOICE - MACROS - CHROMATIC LAYERING - MIX - EFFECTS - PRESETS.
+- **SELECTOR**: 16 square pads with note names and level meters, **AUTOSELECT**, copy/paste of voices, eight **SOUNDSTARTER** buttons (kick, snare, clap, open hat, closed hat, tom, ride, laser) and a RANDOM button.
+- **MACROS**: 4 macros per voice; each moves every parameter whose MIN / MAX / OFFSET range is active. Q-Links and MIDI learn can drive them.
+- **CHROMATIC LAYERING**: banks B-F above the 16 pads turn the voices into a layered keyboard instrument. Per bank and voice: **STACK** on/off, **ROOT NOTE**, **VELOCITY** (0-130 %, magnet at 100 %) and **SUSTAIN** (the note holds while the key is down, DECAY becomes the release). Per-pad flashes show where notes arrive.
+- **MIX**: 16 channels with meters, mute/solo and touch bars for pan, delay and reverb.
+- **EFFECTS**: ping-pong delay with tempo sync, reverb, a six-type filter (including comb), compressor and limiter, and a glitch section: **TStretch** (time-stretch, granular, rhythmic gater), **Shuffler** (buffer-break and grid-locked mangler) and **SRReduce** (with mid/side widening). DAMP knobs are resonant low-pass / high-pass filters.
+- **PRESETS**: 20 General MIDI factory kits, 24 user slots (shared between projects; they also store macros and chromatic settings), **morphing** between kits and MIDI Program Change.
+- **Launch Control XL 3** (`extras/`): five custom-mode memories (`SYNCUTOR_MIX_1-8`, `SYNCUTOR_MIX_9-16`, `SYNCUTOR_MACROS_1-8`, `SYNCUTOR_MACROS_9-16`, `SYNCUTOR_FX`; MIDI channels 16, 15, 13, 14 and 12) and `DUCKTILAR_MODE_-_SYNCUTOR_LCXL3_LC3.xpj`, an MPC project with the 210 matching MIDI-learn assignments. Send the `.syx` files to the controller with Novation Components.
 
 ## Documentation
 
-- [User manual (English)](docs/Syncutor_SY-16_Manual_v2.1_EN.pdf)
-- [Manual de usuario (Español)](docs/Syncutor_SY-16_Manual_v2.1.pdf)
+- [User manual 2.3.2 (English)](docs/Syncutor_SY-16_Manual_v2.3.2_EN.pdf)
+- [Manual de usuario 2.3.2 (Español)](docs/Syncutor_SY-16_Manual_v2.3.2.pdf)
 - [Release notes (Spanish)](docs/NOTES_ES.txt)
 
 ## Install
@@ -45,11 +44,11 @@ If the interface shows cut-off image strips, copy the PNG files from `alt_horizo
 
 ## Status
 
-Version 2.1.0, tested on an MPC Live gen. 1 (OS 3.10.1). CPU use is roughly 8-14 %. Bug reports are welcome as issues.
+Version 2.3.2, tested on an MPC Live gen. 1 (OS 3.10.1). Bug reports are welcome as issues.
 
 ## Compatibility
 
-2.1 only appends parameters at the end of the list, so projects saved with 2.0 still load. Builds before 2.0 are not compatible.
+Every release only appends parameters at the end of the list, so projects saved with 2.0 and later still load. User presets saved with 2.1 / 2.1.2 still load (without macros or chromatic data). Builds before 2.0 are not compatible.
 
 ## License
 
