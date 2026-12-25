@@ -27,7 +27,7 @@ A synthetic percussion instrument plugin for the MPC Live (first generation): **
 - **MIX**: 16 channels with meters, mute/solo and touch bars for pan, delay and reverb.
 - **EFFECTS**: ping-pong delay with tempo sync, reverb, a six-type filter (including comb), compressor and limiter, and a glitch section: **TStretch** (time-stretch, granular, rhythmic gater), **Shuffler** (buffer-break and grid-locked mangler) and **SRReduce** (with mid/side widening). DAMP knobs are resonant low-pass / high-pass filters.
 - **PRESETS**: 20 General MIDI factory kits, 24 user slots (shared between projects; they also store macros and chromatic settings), **morphing** between kits and MIDI Program Change.
-- **Launch Control XL 3** (`extras/`): five custom-mode memories (`SYNCUTOR_MIX_1-8`, `SYNCUTOR_MIX_9-16`, `SYNCUTOR_MACROS_1-8`, `SYNCUTOR_MACROS_9-16`, `SYNCUTOR_FX`; MIDI channels 16, 15, 13, 14 and 12) and `DUCKTILAR_MODE_-_SYNCUTOR_LCXL3_LC3.xpj`, an MPC project with the 210 matching MIDI-learn assignments. Send the `.syx` files to the controller with Novation Components.
+- **Launch Control XL 3** (`extras/`): four custom-mode memories (`SYNCUTOR_MIX_1-8`, `SYNCUTOR_MIX_9-16`, `SYNCUTOR_MACROS_1-8`, `SYNCUTOR_MACROS_9-16`, ; MIDI channels 16, 15, 13 and 14),  **Launch Control 3** (`extras/`) (`SYNCUTOR_FX`,; MIDI channel 12) and `DUCKTILAR MODE - SYNCUTOR LCXL3 LC3.xpj`, an MPC project with the 210 matching MIDI-learn assignments. Send the `.syx` files to the controllers with Novation Components.
 
 ## Documentation
 
