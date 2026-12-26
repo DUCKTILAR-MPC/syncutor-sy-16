@@ -6,7 +6,7 @@
   "kind": "instrument",
   "license": "MIT",
   "summary": "16 percussion voices on the pads with 12 oscillator modes (FM, ring, hard sync, wavefolder, metal, string), chromatic layering to stack voices on a keyboard, per-voice macros, 20 General MIDI factory kits with morphing, 24 shared user kits, synced echo and reverb, and a master filter and granular/mangler glitch section.",
-  "style": "Drum machine", 'groovebox',
+  "style": "Drum machine", 'Groovebox',
   "tags": [
     "percussion",
     "fm",
