@@ -5,8 +5,8 @@
   "repo": "DUCKTILAR-MPC/syncutor-sy-16",
   "kind": "instrument",
   "license": "MIT",
-  "summary": "16 percussion voices on the pads with 12 oscillator modes (FM, ring, hard sync, wavefolder, metal, string), CHROMATIC LAYERING to stack voices on a keyboard, per-voice macros, 20 General MIDI factory kits with morphing, 24 shared user kits, synced echo and reverb, and a master filter and granular/mangler glitch section.",
-  "style": "Drum machine",
+  "summary": "16 percussion voices on the pads with 12 oscillator modes (FM, ring, hard sync, wavefolder, metal, string), chromatic layering to stack voices on a keyboard, per-voice macros, 20 General MIDI factory kits with morphing, 24 shared user kits, synced echo and reverb, and a master filter and granular/mangler glitch section.",
+  "style": "Drum machine", 'groovebox'
   "tags": [
     "percussion",
     "fm",
@@ -14,5 +14,5 @@
     "karplus-strong",
     "groovebox"
   ],
-  "screenshot": "https://raw.githubusercontent.com/DUCKTILAR-MPC/syncutor-sy-16/main/docs/screenshots/0_selector.png"
+  "screenshot": "https://raw.githubusercontent.com/DUCKTILAR-MPC/syncutor-sy-16/v2.3.2/docs/screenshots/1_voice.png"
 }
