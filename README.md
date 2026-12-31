@@ -21,7 +21,7 @@ A synthetic percussion instrument plugin for the MPC Live (first generation): **
 - **16 independent voices**, one per pad (base note 36 by default), each with:
   - **12 oscillator modes (A-L)**: sine, FM, two sines, two oscillators, pulse FM, noise, phase modulation with feedback, ring modulation to AM, hard sync, wavefolder, 6-oscillator metal and Karplus-Strong string (block diagrams in `docs/oscillators`).
   - Pitch sweep, tune, fine tune, decay and a final low-pass "width" filter.
-  - LFO with **tempo sync from 8/1 to 1/32**, sample & hold with delay and fade-in, two choke groups.
+  - LFO with **tempo sync from 1/1. to 1/128T**, sample & hold with delay and fade-in, two choke groups.
   - Random button, level, pan, mute, solo, and sends to delay and reverb.
   - **Polyphony**: 5 overlapping hits per voice (80 slots, at most 40 sounding at once).
 - **Tabs**: SELECTOR - VOICE - MACROS - CHROMATIC LAYERING - MIX - FX - PRESETS.
