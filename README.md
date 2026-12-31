@@ -4,7 +4,11 @@ A synthetic percussion instrument plugin for the MPC Live (first generation): **
 
 ![Selector](docs/screenshots/0_selector.png)
 ![Voice](docs/screenshots/1_voice.png)
+![Macros](docs/screenshots/2_macros.png)
+![Chromatic Layering](docs/screenshots/3_chromatic.png)
+![Mixer](docs/screenshots/4_mixer.png)
 ![FX](docs/screenshots/5_effects.png)
+![Presets](docs/screenshots/6_presets.png)
 
 ## Features (version 2.4.0)
 
